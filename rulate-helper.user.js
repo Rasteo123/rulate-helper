@@ -565,6 +565,73 @@
 
   // ---- runtime: books & loop ----
 
+  function saveBook(ctx, id, fn) {
+    ctx.store.update('books', {}, (b) => {
+      b[id] = fn(b[id] || newRecord(id));
+      return b;
+    });
+    ctx.store.update('queue', [], (q) => dequeue(q, id));
+  }
+
+  async function readBook(ctx, id) {
+    let res;
+    try {
+      res = await request(ctx, `/book/${id}`);
+    } catch (e) {
+      if (e.kind === 'net') {
+        const retry = ctx.now() + 5 * MINUTE;
+        ctx.store.update('queue', [], (q) => q.map((it) => (it.id === id ? Object.assign({}, it, { notBefore: retry }) : it)));
+        ctx.store.update('books', {}, (b) => {
+          if (b[id] && b[id].checkAt) b[id] = Object.assign({}, b[id], { checkAt: retry });
+          return b;
+        });
+        return;
+      }
+      if (e.kind !== 'http') throw e;
+      saveBook(ctx, id, (rec) => applyFailure(rec, `страница книги не открылась (${e.message})`, ctx.now()));
+      return;
+    }
+    const parsed = parseBookPage(ctx.parse(res.text), ctx.now());
+    saveBook(ctx, id, (rec) => (parsed.ok ? applyParse(rec, parsed, ctx.now()) : applyFailure(rec, parsed.reason, ctx.now())));
+  }
+
+  // Одна единица работы ведущей вкладки. Порядок: пауза, прерванный возврат
+  // статистики, доход, список книг, одна книга.
+  async function runOnce(ctx) {
+    const now = ctx.now();
+    if (ctx.store.get('rate', NO_RATE).pausedUntil > now) return 'paused';
+    if (ctx.store.get('statRestore', null)) {
+      await restoreStat(ctx);
+      return 'restore';
+    }
+    const tasks = ctx.store.get('tasks', {});
+    const backoff = ctx.store.get('backoff', {});
+    if (tasks.refreshIncome || (incomeStale(ctx.store.get('income', null), now) && !(backoff.income > now))) {
+      const ok = await refreshIncome(ctx);
+      ctx.store.update('tasks', {}, (t) => Object.assign({}, t, { refreshIncome: 0 }));
+      ctx.store.update('backoff', {}, (b) => Object.assign({}, b, { income: ok ? 0 : ctx.now() + 5 * MINUTE }));
+      return 'income';
+    }
+    if (tasks.rescan || (!ctx.store.get('crawl', null) && !(backoff.rescan > now))) {
+      try {
+        await rescan(ctx);
+        ctx.store.update('backoff', {}, (b) => Object.assign({}, b, { rescan: 0 }));
+      } catch (e) {
+        if (e.kind === 'rate' || e.kind === 'ban') throw e;
+        ctx.store.update('backoff', {}, (b) => Object.assign({}, b, { rescan: ctx.now() + 5 * MINUTE }));
+        ctx.store.set('alert', { text: `Не удалось взять список книг: ${e.message}`, until: ctx.now() + 5 * MINUTE });
+      }
+      ctx.store.update('tasks', {}, (t) => Object.assign({}, t, { rescan: 0 }));
+      return 'rescan';
+    }
+    const id = pickNext(ctx.store.get('queue', []), ctx.store.get('books', {}), now);
+    if (id == null) return 'idle';
+    await readBook(ctx, id);
+    return 'book';
+  }
+
+  Object.assign(api, { saveBook, readBook, runOnce });
+
   // ---- ui ----
 
   // ---- boot ----
