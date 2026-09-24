@@ -1,0 +1,12 @@
+{
+  "name": "rulate-helper",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Tampermonkey-скрипт для tl.rulate.ru: доход за день и слежка за отложкой",
+  "scripts": {
+    "test": "node --test"
+  },
+  "devDependencies": {
+    "jsdom": "^30.1.1"
+  }
+}

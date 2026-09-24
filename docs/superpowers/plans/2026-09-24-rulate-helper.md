@@ -352,7 +352,7 @@ Expected: FAIL, `TypeError: core.parseScheduleText is not a function`. Тест 
 - [ ] **Шаг 7: тесты проходят**
 
 Run: `node --test tests/time.test.js`
-Expected: PASS, 11 тестов.
+Expected: PASS, 12 тестов.
 
 - [ ] **Шаг 8: Коммит**
 
