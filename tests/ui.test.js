@@ -34,6 +34,17 @@ test('mountIncome: строка под балансом, стиль подклю
   assert.equal(core.mountIncome(docFrom('<html><body></body></html>')), null);
 });
 
+test('строка дохода лежит под меню профиля Rulate и не выделяется', () => {
+  // Меню профиля при наведении получает z-index: 2. Строка на том же слое
+  // перехватывала курсор, :hover слетал, и меню гасло.
+  const doc = headerDoc();
+  core.mountIncome(doc);
+  const rule = [...doc.getElementById('rh-style').sheet.cssRules].find((r) => r.selectorText === '.rh-income');
+  assert.ok(Number(rule.style.zIndex) < 2);
+  assert.equal(rule.style.getPropertyValue('user-select'), 'none');
+  assert.equal(rule.style.cursor, 'default');
+});
+
 test('renderIncome: свежий доход зелёный, с пробелом в тысячах', () => {
   const ui = core.mountIncome(headerDoc());
   core.renderIncome(ui, { value: 1328.12, dateKey: '2026-09-24', at: NOW, error: null }, NOW, false);

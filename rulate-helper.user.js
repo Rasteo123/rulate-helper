@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Rulate Helper: доход и отложка
 // @namespace    Rasteo123/rulate-helper
-// @version      1.0.0
+// @version      1.0.1
 // @description  Доход за сегодня под балансом и колокольчик, когда отложка книги закончилась
 // @match        https://tl.rulate.ru/*
 // @grant        GM_getValue
@@ -736,7 +736,9 @@
   const GREY = '#8b949e';
   const BELL_SVG = '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/><path d="M9.3 10.6l1.9 1.9 3.5-3.6" stroke-width="1.8"/></svg>';
   const STYLE = [
-    '.rh-income{position:absolute;top:100%;right:0;display:flex;align-items:center;gap:4px;white-space:nowrap;font:600 11px/13px system-ui,sans-serif;margin-top:1px;z-index:2}',
+    // Слой 1, а не выше: меню профиля Rulate при наведении получает z-index 2 и должно
+    // накрывать строку. Иначе строка перехватывает курсор, :hover слетает и меню гаснет.
+    '.rh-income{position:absolute;top:100%;right:0;display:flex;align-items:center;gap:4px;white-space:nowrap;font:600 11px/13px system-ui,sans-serif;margin-top:1px;z-index:1;user-select:none;-webkit-user-select:none;cursor:default}',
     '.rh-income-refresh{border:0;background:none;padding:0 2px;cursor:pointer;color:inherit;font:13px/13px system-ui,sans-serif;opacity:.75}',
     '.rh-income-refresh:hover{opacity:1}',
     '.rh-spin{display:inline-block;animation:rh-spin 1s linear infinite}',
