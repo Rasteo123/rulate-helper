@@ -135,6 +135,11 @@ test('bellModel: списки, порядок, счётчики и предуп�
   assert.deepEqual(m.alerts, ['Беда', 'Rulate просит подождать до 13:00 МСК']);
 });
 
+test('bellModel: пауза до завтра — в сообщении есть дата', () => {
+  const m = core.bellModel({}, null, [], null, { times: [], pausedUntil: NOW + 20 * HOUR }, NOW);
+  assert.deepEqual(m.alerts, ['Rulate просит подождать до 25 Сен 08:00 МСК']);
+});
+
 test('bellModel: истёкшее предупреждение не показывается, бан не дублируется паузой', () => {
   const ban = { text: 'Rulate: бан', until: NOW + DAY };
   assert.deepEqual(core.bellModel({}, null, [], ban, { times: [], pausedUntil: NOW + DAY }, NOW).alerts, ['Rulate: бан']);

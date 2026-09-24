@@ -48,9 +48,11 @@
     return `${pad2(p.hour)}:${pad2(p.minute)}`;
   }
 
-  function mskDay(ms) {
+  // «12 Окт»; с nowMs год дописывается, если он не текущий: «12 Окт 2027».
+  function mskDay(ms, nowMs) {
     const p = mskParts(ms);
-    return `${p.day} ${MONTH_LABELS[p.month]}`;
+    const label = `${p.day} ${MONTH_LABELS[p.month]}`;
+    return nowMs != null && mskParts(nowMs).year !== p.year ? `${label} ${p.year}` : label;
   }
 
   function mskDayMonth(ms) {
@@ -69,24 +71,25 @@
     return { day, month, hour, minute };
   }
 
-  // Года на Rulate нет. Первую дату ставим в ближайший к сегодня год,
-  // дальше по оглавлению год растёт, когда месяц уменьшается.
+  // Года на Rulate нет. Первая дата — ближайшая глава отложки: обычно чуть впереди,
+  // у застрявшей отложки — в прошлом. Ставим её в год, при котором она попадает
+  // в окно «303 дня назад — 62 дня вперёд». Дальше по оглавлению год растёт, только
+  // когда месяц откатился сильно (декабрь → январь), а не на шаг из-за главы с ручным временем.
   function resolveScheduleDates(parts, nowMs) {
     if (!parts.length) return [];
     const nowYear = mskParts(nowMs).year;
     const first = parts[0];
     let year = nowYear;
-    let best = Infinity;
-    for (const y of [nowYear - 1, nowYear, nowYear + 1]) {
-      const dist = Math.abs(mskToUtc(y, first.month, first.day, first.hour, first.minute) - nowMs);
-      if (dist < best) {
-        best = dist;
+    for (const y of [nowYear + 1, nowYear, nowYear - 1]) {
+      const t = mskToUtc(y, first.month, first.day, first.hour, first.minute);
+      if (t > nowMs - 303 * DAY && t <= nowMs + 62 * DAY) {
         year = y;
+        break;
       }
     }
     let prevMonth = first.month;
     return parts.map((p) => {
-      if (p.month < prevMonth) year += 1;
+      if (prevMonth - p.month > 6) year += 1;
       prevMonth = p.month;
       return mskToUtc(year, p.month, p.day, p.hour, p.minute);
     });
@@ -323,7 +326,8 @@
     const active = [].concat(alert || []).filter((a) => a && a.text && (!a.until || a.until > nowMs));
     const alerts = active.map((a) => a.text);
     if (rate && rate.pausedUntil > nowMs && !active.some((a) => a.until === rate.pausedUntil)) {
-      alerts.push(`Rulate просит подождать до ${mskTime(rate.pausedUntil)} МСК`);
+      const day = mskDateKey(rate.pausedUntil) === mskDateKey(nowMs) ? '' : `${mskDay(rate.pausedUntil, nowMs)} `;
+      alerts.push(`Rulate просит подождать до ${day}${mskTime(rate.pausedUntil)} МСК`);
     }
     return {
       finished,
@@ -369,7 +373,7 @@
         const ms = /^\d+$/.test(raw) ? Number(raw) * 1000 : Date.parse(raw) - nowMs;
         if (Number.isFinite(ms)) wait = Math.max(wait, ms);
       }
-      return { kind: 'rate', until: nowMs + wait };
+      return { kind: 'rate', until: nowMs + Math.min(wait, DAY) };
     }
     if (status === 0 || status >= 500) return { kind: 'net' };
     if (status >= 400) return { kind: 'http', status };
@@ -803,7 +807,7 @@
     ui.panel.style.color = menu && menu.color ? menu.color : '#e6edf3';
   }
 
-  function renderBell(ui, model, handlers) {
+  function renderBell(ui, model, handlers, nowMs) {
     const n = model.finished.length;
     ui.badge.hidden = n === 0;
     ui.badge.textContent = String(n);
@@ -825,7 +829,7 @@
       const main = make(doc, 'div', 'rh-item-main');
       const link = make(doc, 'a', null, b.title || `Книга ${b.id}`);
       link.href = `/book/${b.id}/edit/info`;
-      const sub = b.lastAt ? `последняя глава вышла ${mskDay(b.lastAt)} в ${mskTime(b.lastAt)} МСК` : 'найдена при первом обходе';
+      const sub = b.lastAt ? `последняя глава вышла ${mskDay(b.lastAt, nowMs)} в ${mskTime(b.lastAt)} МСК` : 'найдена при первом обходе';
       main.append(link, make(doc, 'div', 'rh-sub', sub));
       const x = make(doc, 'button', 'rh-x', '×');
       x.type = 'button';
@@ -848,7 +852,7 @@
         link.href = `/book/${b.id}`;
         const parts = [];
         if (b.status !== 'stock') parts.push(`⚠ ${b.note}`);
-        if (b.lastAt) parts.push(`${b.stock} ${pluralRu(b.stock, 'глава', 'главы', 'глав')}, до ${mskDay(b.lastAt)} ${mskTime(b.lastAt)} МСК`);
+        if (b.lastAt) parts.push(`${b.stock} ${pluralRu(b.stock, 'глава', 'главы', 'глав')}, до ${mskDay(b.lastAt, nowMs)} ${mskTime(b.lastAt)} МСК`);
         main.append(link, make(doc, 'div', 'rh-sub', parts.join(' · ')));
         item.append(main);
         p.append(item);
@@ -1004,7 +1008,7 @@
         paintBell(bellUi);
         const model = bellModel(ctx.store.get('books', {}), ctx.store.get('crawl', null), ctx.store.get('queue', []),
           [ctx.store.get('alert', null), ctx.store.get('restoreAlert', null)], ctx.store.get('rate', NO_RATE), now);
-        renderBell(bellUi, model, handlers);
+        renderBell(bellUi, model, handlers, now);
       }
     }
     if (incomeUi) {

@@ -63,6 +63,28 @@ test('resolveScheduleDates: отложка длиннее года', () => {
   assert.deepEqual(years, [2026, 2026, 2027, 2027, 2028]);
 });
 
+test('resolveScheduleDates: глава с ручным временем не по порядку не сдвигает год', () => {
+  const parts = ['28 Сен в 16ч', '5 Окт в 16ч', '30 Сен в 12ч', '1 Окт в 16ч'].map(core.parseScheduleText);
+  const years = core.resolveScheduleDates(parts, NOW).map((ms) => new Date(ms).getUTCFullYear());
+  assert.deepEqual(years, [2026, 2026, 2026, 2026]);
+});
+
+test('resolveScheduleDates: застрявшая отложка с датой в прошлом остаётся в прошлом', () => {
+  const [ms] = core.resolveScheduleDates([core.parseScheduleText('1 Мар в 16ч')], NOW);
+  assert.equal(ms, Date.UTC(2026, 2, 1, 13));
+});
+
+test('resolveScheduleDates: первая дата в январе, пока на дворе декабрь, — следующий год', () => {
+  const [ms] = core.resolveScheduleDates([core.parseScheduleText('5 Янв в 16ч')], Date.UTC(2026, 11, 20, 9));
+  assert.equal(ms, Date.UTC(2027, 0, 5, 13));
+});
+
+test('mskDay: год дописывается, только если он не текущий', () => {
+  assert.equal(core.mskDay(Date.UTC(2026, 9, 12, 18), NOW), '12 Окт');
+  assert.equal(core.mskDay(Date.UTC(2027, 9, 12, 18), NOW), '12 Окт 2027');
+  assert.equal(core.mskDay(Date.UTC(2027, 9, 12, 18)), '12 Окт');
+});
+
 test('mskDateKey, mskTime, mskDay, mskDayMonth считают по Москве', () => {
   const t = Date.UTC(2026, 8, 24, 21, 30); // 00:30 МСК 25.09
   assert.equal(core.mskDateKey(t), '2026-09-25');

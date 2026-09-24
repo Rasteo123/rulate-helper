@@ -133,6 +133,14 @@ test('renderBell: пусто — «слежу за N книгами», без с
   assert.equal(ui.panel.querySelector('.rh-foot span').textContent, 'Проверено 24.09 в 12:00 МСК');
 });
 
+test('renderBell: дата не этого года показывается с годом', () => {
+  const ui = openBell(headerDoc());
+  ui.collapsed = false;
+  const m = core.bellModel({ 5: rec({ id: 5, title: 'Длинная', status: 'stock', stock: 900, lastAt: Date.UTC(2027, 9, 12, 18) }) }, null, [], null, null, NOW);
+  core.renderBell(ui, m, noop, NOW);
+  assert.equal(ui.panel.querySelector('.rh-item .rh-sub').textContent, '900 глав, до 12 Окт 2027 21:00 МСК');
+});
+
 test('renderBell: закрытый список не перестраивается, счётчик обновляется', () => {
   const ui = core.mountBell(headerDoc());
   core.renderBell(ui, model(), noop);

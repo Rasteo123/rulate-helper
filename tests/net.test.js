@@ -12,6 +12,7 @@ test('classifyResponse: бан, лимит, сеть, http, ok', () => {
   assert.deepEqual(core.classifyResponse(429, '', null, NOW), { kind: 'rate', until: NOW + 10 * MINUTE });
   assert.deepEqual(core.classifyResponse(403, 'Вы делаете запросы слишком часто', '1200', NOW), { kind: 'rate', until: NOW + 1200 * 1000 });
   assert.deepEqual(core.classifyResponse(429, '', '60', NOW), { kind: 'rate', until: NOW + 10 * MINUTE });
+  assert.deepEqual(core.classifyResponse(429, '', '9999999', NOW), { kind: 'rate', until: NOW + DAY });
   assert.deepEqual(core.classifyResponse(502, '', null, NOW), { kind: 'net' });
   assert.deepEqual(core.classifyResponse(404, '', null, NOW), { kind: 'http', status: 404 });
   assert.deepEqual(core.classifyResponse(403, 'Доступ закрыт', null, NOW), { kind: 'http', status: 403 });
