@@ -51,8 +51,13 @@ test('applyParse: скрытая крестиком остаётся скрыт�
 test('applyParse: «Завершён», другие состояния и пустая книга — done; новая отложка снимает done', () => {
   assert.equal(core.applyParse(core.newRecord(1), parsedNoStock('Завершён'), NOW).status, 'done');
   assert.equal(core.applyParse(core.newRecord(1), parsedNoStock('Ожидание новых глав'), NOW).status, 'done');
-  assert.equal(core.applyParse(core.newRecord(1), parsedNoStock('В работе', 0), NOW).status, 'done');
+  assert.equal(core.applyParse(rec({ id: 1, status: 'done' }), parsedNoStock('В работе', 0), NOW).status, 'done');
   assert.equal(core.applyParse(rec({ id: 1, status: 'done' }), parsedStock(NOW + DAY), NOW).status, 'stock');
+});
+
+test('applyParse: новая книга без глав — ждём заливки, перечитаем через сутки', () => {
+  const r = core.applyParse(core.newRecord(1), parsedNoStock('В работе', 0), NOW);
+  assert.deepEqual([r.status, r.checkAt, r.note], ['new', NOW + DAY, 'глав пока нет — перечитаю через сутки']);
 });
 
 test('applyParse: пустое оглавление у книги, за которой следили, — сбой, а не done', () => {

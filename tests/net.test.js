@@ -95,6 +95,16 @@ test('request: нет сети и 5xx — net, 404 — http со статусо�
   await assert.rejects(core.request(missing.ctx, '/x'), (e) => e.kind === 'http' && e.status === 404 && e.message === 'HTTP 404');
 });
 
+test('request: зависший запрос обрывается по таймауту и считается сетевой ошибкой', { timeout: 2000 }, async () => {
+  // Без AbortController запрос висит вечно — тест упадёт по своему таймауту.
+  const hang = (url, opts) => new Promise((resolve, reject) => {
+    if (opts.signal) opts.signal.addEventListener('abort', () => reject(new Error('aborted')));
+  });
+  const { ctx } = H.fakeCtx({ routes: hang });
+  ctx.fetchTimeout = 20;
+  await assert.rejects(core.request(ctx, '/x'), (e) => e.kind === 'net');
+});
+
 test('nextLock: захват, продление, перехват устаревшей и скрытой', () => {
   const me = { tabId: 'a', visible: true };
   assert.deepEqual(core.nextLock(null, me, NOW), { tabId: 'a', visible: true, at: NOW });

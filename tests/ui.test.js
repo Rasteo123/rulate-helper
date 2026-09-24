@@ -151,6 +151,18 @@ test('renderBell: пусто — «слежу за N книгами», без с
   assert.equal(ui.panel.querySelector('.rh-foot span').textContent, 'Проверено 24.09 в 12:00 МСК');
 });
 
+test('renderBell: после раскрытия «Ещё в отложке» фокус остаётся на заголовке', () => {
+  const doc = headerDoc();
+  const ui = openBell(doc);
+  const handlers = { dismiss() {}, rescan() {}, rerender: () => core.renderBell(ui, model(), handlers) };
+  core.renderBell(ui, model(), handlers);
+  const head = ui.panel.querySelector('.rh-sec-toggle');
+  head.focus();
+  head.dispatchEvent(new doc.defaultView.Event('click'));
+  assert.equal(doc.activeElement, ui.panel.querySelector('.rh-sec-toggle'));
+  assert.equal(doc.activeElement.textContent, '▾ Ещё в отложке (2)');
+});
+
 test('renderBell: дата не этого года показывается с годом', () => {
   const ui = openBell(headerDoc());
   ui.collapsed = false;

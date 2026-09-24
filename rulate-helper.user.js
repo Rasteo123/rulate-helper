@@ -73,7 +73,7 @@
 
   // Года на Rulate нет. Первая дата — ближайшая глава отложки: обычно чуть впереди,
   // у застрявшей отложки — в прошлом. Ставим её в год, при котором она попадает
-  // в окно «303 дня назад — 62 дня вперёд». Дальше по оглавлению год растёт, только
+  // в окно «245 дней назад — 120 дней вперёд». Дальше по оглавлению год растёт, только
   // когда месяц откатился сильно (декабрь → январь), а не на шаг из-за главы с ручным временем.
   function resolveScheduleDates(parts, nowMs) {
     if (!parts.length) return [];
@@ -82,7 +82,7 @@
     let year = nowYear;
     for (const y of [nowYear + 1, nowYear, nowYear - 1]) {
       const t = mskToUtc(y, first.month, first.day, first.hour, first.minute);
-      if (t > nowMs - 303 * DAY && t <= nowMs + 62 * DAY) {
+      if (t > nowMs - 245 * DAY && t <= nowMs + 120 * DAY) {
         year = y;
         break;
       }
@@ -236,7 +236,12 @@
       fails: 0,
       note: '',
       confirm: false,
+      gone: false,
     });
+    // Новая книга без глав: nolib, скорее всего, ещё заливает. Не хороним её в done.
+    if (parsed.chapters === 0 && rec.status === 'new') {
+      return Object.assign(r, { checkAt: nowMs + DAY, note: 'глав пока нет — перечитаю через сутки' });
+    }
     if (parsed.stock > 0) {
       r.lastAt = parsed.lastAt;
       if (parsed.lastAt > nowMs) {
@@ -332,7 +337,7 @@
       const day = mskDateKey(rate.pausedUntil) === mskDateKey(nowMs) ? '' : `${mskDay(rate.pausedUntil, nowMs)} `;
       alerts.push(`Rulate просит подождать до ${day}${mskTime(rate.pausedUntil)} МСК`);
     }
-    const broken = list.filter((b) => b.status === 'error').length;
+    const broken = list.filter((b) => b.status === 'error' && !b.gone).length;
     if (broken >= 3) alerts.push(`Не разбираю страницы ${broken} ${pluralRu(broken, 'книги', 'книг', 'книг')} — возможно, Rulate поменял вёрстку`);
     return {
       finished,
@@ -358,6 +363,8 @@
   const LOCK_TTL = 150 * 1000;
   const NO_RATE = { times: [], pausedUntil: 0 };
   const LOCK_BUSY = { busy: true };
+  // Зависший запрос не должен держать блокировку статистики и ведущую вкладку.
+  const FETCH_TIMEOUT = 90 * 1000;
 
   class RulateError extends Error {
     constructor(kind, message, extra) {
@@ -435,15 +442,21 @@
     }
     // Пока вкладка ждала темпа, место ведущей могла забрать другая.
     if (ctx.isLeader && !ctx.isLeader()) throw new RulateError('lost', 'эта вкладка больше не ведущая');
+    const init = fields
+      ? { method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams(fields).toString() }
+      : { credentials: 'include' };
+    const abort = typeof AbortController === 'function' ? new AbortController() : null;
+    const timer = abort ? setTimeout(() => abort.abort(), ctx.fetchTimeout || FETCH_TIMEOUT) : null;
+    if (abort) init.signal = abort.signal;
     let res;
     let text;
     try {
-      res = await ctx.fetch(url, fields
-        ? { method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams(fields).toString() }
-        : { credentials: 'include' });
+      res = await ctx.fetch(url, init);
       text = await res.text();
     } catch (e) {
       throw new RulateError('net', 'нет связи с Rulate');
+    } finally {
+      if (timer) clearTimeout(timer);
     }
     const verdict = classifyResponse(res.status, text, res.headers.get('Retry-After'), ctx.now());
     if (verdict.kind === 'ban' || verdict.kind === 'rate') {
@@ -530,14 +543,21 @@
     const pending = ctx.store.get('statRestore', null);
     if (!pending) return true;
     let ok = false;
+    let offline = false;
     try {
       ok = !!(await postStat(ctx, pending.fields, pending.want));
     } catch (e) {
       if (isPause(e)) throw e;
+      offline = e.kind === 'net';
     }
     if (ok) {
       ctx.store.set('statRestore', null);
       return true;
+    }
+    // Сеть моргнула — это не отказ Rulate, попытку не засчитываем, просто повторим.
+    if (offline) {
+      ctx.store.set('statRestore', Object.assign({}, pending, { nextAt: ctx.now() + 5 * MINUTE }));
+      return false;
     }
     const attempts = (pending.attempts || 0) + 1;
     if (attempts >= RESTORE_ATTEMPTS) {
@@ -638,13 +658,18 @@
         return;
       }
       if (e.kind !== 'http') throw e;
-      saveBook(ctx, id, (rec) => applyFailure(rec, `страница книги не открылась (${e.message})`, ctx.now()));
+      // 404/410 — книгу удалили: это не сломанная вёрстка, в общий ⚠ не считаем.
+      const gone = e.status === 404 || e.status === 410;
+      saveBook(ctx, id, (rec) => Object.assign(applyFailure(rec, `страница книги не открылась (${e.message})`, ctx.now()), { gone }));
       return;
     }
     const doc = ctx.parse(res.text);
     // Вышли из аккаунта или вошли другим: чужой вид страницы может не показать отложку.
+    // Это беда всей сессии, а не книги: общая пауза, книга и очередь не трогаются.
     if (parseUid(doc) !== ctx.uid) {
-      saveBook(ctx, id, (rec) => applyFailure(rec, 'страница открылась не под вашим аккаунтом — вы вышли из Rulate?', ctx.now()));
+      const until = ctx.now() + 30 * MINUTE;
+      ctx.store.update('rate', NO_RATE, (r) => Object.assign({}, r, { pausedUntil: until }));
+      ctx.store.set('alert', { text: `Rulate открылся не под вашим аккаунтом — вы вышли? Проверю снова в ${mskTime(until)} МСК`, until });
       return;
     }
     const parsed = parseBookPage(doc, ctx.now());
@@ -855,9 +880,15 @@
     head.setAttribute('aria-expanded', String(!ui.collapsed));
     head.addEventListener('click', () => {
       ui.collapsed = !ui.collapsed;
+      ui.refocus = true;
       handlers.rerender();
     });
     p.append(head);
+    // Список пересобран — вернуть фокус на новый заголовок, чтобы клавиатура не теряла место.
+    if (ui.refocus) {
+      ui.refocus = false;
+      head.focus();
+    }
     if (!ui.collapsed) {
       for (const b of model.tracking) {
         const item = make(doc, 'div', 'rh-item');
@@ -1000,6 +1031,9 @@
         ? (name, fn) => navigator.locks.request(name, { ifAvailable: true }, (held) => (held ? fn() : LOCK_BUSY))
         : null,
     };
+    console.info('[Rulate Helper] запущен; блокировка между вкладками:', ctx.lock ? 'есть' : 'НЕТ');
+    // Без блокировки две вкладки могут одновременно переключать статистику.
+    const noLock = ctx.lock ? null : { text: 'Браузер не дал блокировку между вкладками — держите Rulate открытым в одной вкладке' };
     const path = location.pathname;
     const book = /^\/book\/(\d+)\/?$/.exec(path);
     if (book) onBookPage(ctx, Number(book[1]));
@@ -1033,7 +1067,7 @@
       if (bellUi) {
         paintBell(bellUi);
         const model = bellModel(ctx.store.get('books', {}), ctx.store.get('crawl', null), ctx.store.get('queue', []),
-          [ctx.store.get('alert', null), ctx.store.get('restoreAlert', null)], ctx.store.get('rate', NO_RATE), now);
+          [ctx.store.get('alert', null), ctx.store.get('restoreAlert', null), noLock], ctx.store.get('rate', NO_RATE), now);
         renderBell(bellUi, model, handlers, now);
       }
     }

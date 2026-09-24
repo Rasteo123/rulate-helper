@@ -61,14 +61,27 @@ test('readBook: 404 — сбой разбора с понятной причин
   assert.equal(b.status, 'new');
 });
 
-test('readBook: страница открылась не под вашим аккаунтом — сбой, книга не «закончилась»', async () => {
+test('readBook: страница открылась не под вашим аккаунтом — общая пауза на 30 минут, книга не тронута', async () => {
   const foreign = H.activeNoStockHtml().replace('<a href="/users/4745">Профиль</a>', '<a href="/users/1">Профиль</a>');
   const { ctx } = H.fakeCtx({ routes: bookRoutes(H.statServer(), { 246540: foreign }) });
   ctx.store.set('books', { 246540: Object.assign(core.newRecord(246540), { status: 'stock', lastAt: NOW - MINUTE, checkAt: NOW }) });
+  ctx.store.set('queue', [{ id: 246540, prio: 2, notBefore: 0 }]);
   await core.readBook(ctx, 246540);
   const b = ctx.store.get('books', {})[246540];
-  assert.deepEqual([b.status, b.fails], ['stock', 1]);
-  assert.match(b.note, /не под вашим аккаунтом/);
+  assert.deepEqual([b.status, b.fails, b.checkAt], ['stock', 0, NOW]);
+  assert.equal(ctx.store.get('queue', []).length, 1);
+  assert.equal(ctx.store.get('rate', null).pausedUntil, NOW + 30 * MINUTE);
+  assert.match(ctx.store.get('alert', null).text, /не под вашим аккаунтом/);
+  assert.equal(await core.runOnce(ctx), 'paused');
+});
+
+test('readBook: удалённые книги (404) не считаются сломанной вёрсткой', async () => {
+  const { ctx } = H.fakeCtx({ routes: async () => ({ status: 404, body: '' }) });
+  ctx.store.set('books', { 1: Object.assign(core.newRecord(1), { fails: 2 }), 2: Object.assign(core.newRecord(2), { fails: 2 }), 3: Object.assign(core.newRecord(3), { fails: 2 }) });
+  for (const id of [1, 2, 3]) await core.readBook(ctx, id);
+  const books = ctx.store.get('books', {});
+  assert.deepEqual(Object.values(books).map((b) => [b.status, b.gone]), [['error', true], ['error', true], ['error', true]]);
+  assert.deepEqual(core.bellModel(books, null, [], null, null, ctx.now()).alerts, []);
 });
 
 test('runOnce: первый запуск — доход, список книг, потом книги по одной', async () => {

@@ -95,6 +95,17 @@ test('request: вкладка больше не ведущая — запрос 
   assert.equal(calls.length, 0);
 });
 
+test('restoreStat: сетевые сбои не сжигают попытки — выбор не бросается', async () => {
+  const { ctx, advance } = H.fakeCtx({ routes: async () => ({ status: 502, body: '' }) });
+  ctx.store.set('statRestore', { fields: { period: '2' }, want: { period: 2, forBooks: 0, by: 2, start: '', end: '', books: '' } });
+  for (let i = 0; i < 5; i++) {
+    assert.equal(await core.restoreStat(ctx), false);
+    advance(5 * MINUTE);
+  }
+  assert.ok(ctx.store.get('statRestore', null));
+  assert.equal(ctx.store.get('restoreAlert', null), null);
+});
+
 test('restoreStat: 502 на возврате — выбор не бросается, повтор через 5 минут', async () => {
   let down = true;
   const server = H.statServer({ state: { period: 2 } });
@@ -103,7 +114,7 @@ test('restoreStat: 502 на возврате — выбор не бросает�
   assert.equal(await core.refreshIncome(ctx), true);
   assert.equal(server.state.period, 1);
   const slot = ctx.store.get('statRestore', null);
-  assert.deepEqual([slot.attempts, slot.nextAt], [1, ctx.now() + 5 * MINUTE]);
+  assert.deepEqual([slot.attempts || 0, slot.nextAt], [0, ctx.now() + 5 * MINUTE]);
   assert.equal(ctx.store.get('restoreAlert', null), null);
   down = false;
   advance(5 * MINUTE);

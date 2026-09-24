@@ -74,6 +74,11 @@ test('resolveScheduleDates: застрявшая отложка с датой в
   assert.equal(ms, Date.UTC(2026, 2, 1, 13));
 });
 
+test('resolveScheduleDates: отложка, которая начнётся через 3–4 месяца, — следующий год, а не прошлый', () => {
+  const [ms] = core.resolveScheduleDates([core.parseScheduleText('10 Янв в 16ч')], NOW);
+  assert.equal(ms, Date.UTC(2027, 0, 10, 13));
+});
+
 test('resolveScheduleDates: первая дата в январе, пока на дворе декабрь, — следующий год', () => {
   const [ms] = core.resolveScheduleDates([core.parseScheduleText('5 Янв в 16ч')], Date.UTC(2026, 11, 20, 9));
   assert.equal(ms, Date.UTC(2027, 0, 5, 13));
