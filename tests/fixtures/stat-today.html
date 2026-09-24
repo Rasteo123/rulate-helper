@@ -1,0 +1,20 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Статистика по переводам :: Tl.Rulate.ru</title></head><body>
+<div class="main-header-avatar_dropdown-menu"><a href="/users/4745">Профиль</a> <a href="/users/4745/stat">Статистика по работам</a></div>
+<h1>Статистика по переводам</h1>
+<form method="post"> <div class="control-group"> <div class="btn-group"> <button type="submit" name="period" value="1" class="btn btn-primary active">Сегодня</button> <button type="submit" name="period" value="2" class="btn ">Месяц</button> <button type="submit" name="period" value="0" class="btn ">Всё время</button> <a href="#" class="btn ">Произвольный период</a> </div> </div> </form>
+<form method="post" id="custom_period" class="form-inline hide"> <span class="input-daterange" id="datepicker"> <input type="text" class="input-small" name="start" value=""> <span class="add-on"> - </span> <input type="text" class="input-small" name="end" value=""> </span> <button type="submit" name="period" class="btn btn-primary" value="3">Показать</button> </form>
+<form method="post"> <div class="control-group"> <label class="control-label">Переводы:</label> <div class="controls"> <div class="btn-group"> <button type="submit" name="for_books" value="0" class="btn btn-small btn-success active">Все</button> <button type="submit" name="for_books" value="1" class="btn btn-small ">В работе</button> <a href="#" class="btn btn-small ">Произвольный список</a> </div> </div> </div> </form>
+<form method="post" id="custom_books" class="hide"> <div class="control-group"> <div class="controls"> <input class="span6" name="books" id="books" type="text" value=""> </div> </div> <button type="submit" name="for_books" class="btn btn-success" value="2">Сохранить</button> </form>
+<form method="post"> <div class="control-group"> <label class="control-label">Разбивка статистики:</label> <div class="controls"> <label class="radio"> <input type="radio" name="by" value="0"> общая </label> <label class="radio"> <input type="radio" name="by" value="1"> по дням </label> <label class="radio"> <input type="radio" name="by" value="2" checked="checked"> по переводам </label> </div> </div> </form>
+<a href="/users/4745" class="btn btn-warning">В профиль</a> <a href="/users/4745/statExport" class="btn btn-success">Экспорт в CSV</a>
+<table class="table table-condensed table-striped tablesorter">
+<thead> <tr> <th> Перевод </th> <th>Просмотры</th> <th>Доход</th> <th>Сбор на главы</th> <th>Покупки</th> <th>Абонементы</th> <th>Аудио</th> <th>Лайки</th> <th>Спасибо</th> <th>Закладки</th> <th>Рейтинг</th> </tr> </thead>
+<tbody>
+<tr> <td> <a href="/book/231602/stat">Reincarnated as an Evil Dragon: I’m Really Not a World Boss! / Перерождение в злого дракона: Я правда не мировой босс!</a> </td> <td>421</td> <td>100.50</td> <td>0.00</td> <td>3</td> <td>1</td> <td>0</td> <td>0</td> <td>48</td> <td>6</td> <td>2697</td> </tr>
+<tr> <td> <a href="/book/246540/stat">Douluo Dalu 2: I, Huo Yuhao, Reject Tianmeng from the Very Beginning! / Боевой континент 2: Я, Хо Юйхао, с самого начала отказываюсь от Тяньмэна!</a> </td> <td>383</td> <td>20.00</td> <td>0.00</td> <td>0</td> <td>2</td> <td>0</td> <td>7</td> <td>97</td> <td>9</td> <td>21863</td> </tr>
+<tr> <td> <a href="/book/246661/stat">Fairy Tail: My drawings come to life / Хвост Феи: Моя магия оживляет рисунки!</a> </td> <td>201</td> <td>0.00</td> <td>0.00</td> <td>0</td> <td>0</td> <td>0</td> <td>5</td> <td>13</td> <td>4</td> <td>37291</td> </tr>
+</tbody>
+<tfoot> <tr> <td>Всего</td> <td>1005</td> <td>120.50</td> <td>0.00</td> <td>3</td> <td>3</td> <td>0</td> <td>12</td> <td>158</td> <td>19</td> <td></td> </tr> </tfoot>
+</table>
+</body></html>

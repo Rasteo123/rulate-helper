@@ -113,6 +113,96 @@
 
   // ---- core: page parsers ----
 
+  const USER_HREF = /^\/users\/(\d+)$/;
+
+  function parseUid(doc) {
+    for (const a of doc.querySelectorAll('.main-header-avatar_dropdown-menu a[href]')) {
+      const m = USER_HREF.exec(a.getAttribute('href'));
+      if (m) return Number(m[1]);
+    }
+    return null;
+  }
+
+  function parseBookPage(doc, nowMs) {
+    const h1 = doc.querySelector('h1');
+    const stateDt = Array.from(doc.querySelectorAll('dl.info dt')).find((dt) => /Состояние перевода/.test(dt.textContent));
+    if (!h1 || !stateDt) {
+      return { ok: false, reason: 'пришла не та страница: нет названия или «Состояния перевода»' };
+    }
+    const stateDd = stateDt.nextElementSibling;
+    const state = stateDd && stateDd.tagName === 'DD' ? clean(stateDd.textContent) : '';
+    let ownerUid = null;
+    for (const a of stateDt.parentElement.querySelectorAll('a[href]')) {
+      const m = USER_HREF.exec(a.getAttribute('href'));
+      if (m) {
+        ownerUid = Number(m[1]);
+        break;
+      }
+    }
+    const rows = Array.from(doc.querySelectorAll('tr.chapter_row'));
+    const parts = [];
+    for (const row of rows) {
+      const icon = row.querySelector('td.t i.icon-time');
+      if (!icon) continue;
+      let text = '';
+      for (let n = icon.nextSibling; n; n = n.nextSibling) text += n.textContent;
+      const p = parseScheduleText(text);
+      if (!p) return { ok: false, reason: `не понял дату «${clean(text)}»` };
+      parts.push(p);
+    }
+    const dates = resolveScheduleDates(parts, nowMs);
+    return {
+      ok: true,
+      title: clean(h1.textContent),
+      state,
+      ownerUid,
+      chapters: rows.length,
+      stock: parts.length,
+      lastAt: dates.length ? Math.max(...dates) : null,
+    };
+  }
+
+  function parseStatPage(doc) {
+    const attr = (selector) => {
+      const el = doc.querySelector(selector);
+      return el ? el.getAttribute('value') || '' : '';
+    };
+    const active = (name) => {
+      const el = doc.querySelector(`button.active[name="${name}"]`);
+      return el ? Number(el.getAttribute('value')) : null;
+    };
+    const start = attr('#custom_period input[name="start"]');
+    const end = attr('#custom_period input[name="end"]');
+    const books = attr('#custom_books input[name="books"]');
+    let period = active('period');
+    if (period === null && start && end) period = 3;
+    let forBooks = active('for_books');
+    if (forBooks === null && books) forBooks = 2;
+    const byInput = doc.querySelector('input[name="by"][checked]');
+    const by = byInput ? Number(byInput.getAttribute('value')) : null;
+
+    let income = null;
+    const table = doc.querySelector('table.tablesorter');
+    if (table) {
+      const heads = Array.from(table.querySelectorAll('thead th')).map((th) => clean(th.textContent));
+      const col = heads.indexOf('Доход');
+      const total = Array.from(table.querySelectorAll('tr')).find((tr) => tr.cells[0] && clean(tr.cells[0].textContent) === 'Всего');
+      if (col >= 0 && total && total.cells[col]) {
+        const value = parseFloat(total.cells[col].textContent.replace(/[\s ]/g, '').replace(',', '.'));
+        if (Number.isFinite(value)) income = value;
+      }
+    }
+
+    const bookIds = [];
+    for (const a of doc.querySelectorAll('a[href]')) {
+      const m = /^\/book\/(\d+)\/stat$/.exec(a.getAttribute('href'));
+      if (m && !bookIds.includes(Number(m[1]))) bookIds.push(Number(m[1]));
+    }
+    return { period, forBooks, by, start, end, books, income, bookIds };
+  }
+
+  Object.assign(api, { parseUid, parseBookPage, parseStatPage });
+
   // ---- core: decisions ----
 
   // ---- runtime: network ----
