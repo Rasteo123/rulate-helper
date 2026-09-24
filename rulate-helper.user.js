@@ -322,6 +322,119 @@
 
   // ---- runtime: network ----
 
+  const RATE_WINDOW = MINUTE;
+  const RATE_MAX = 8;
+  const RATE_BURST = 3;
+  const RATE_GAP = RATE_WINDOW / RATE_MAX;
+  const LOCK_TTL = 30 * 1000;
+  const NO_RATE = { times: [], pausedUntil: 0 };
+
+  class RulateError extends Error {
+    constructor(kind, message, extra) {
+      super(message);
+      this.kind = kind;
+      Object.assign(this, extra || {});
+    }
+  }
+
+  function classifyResponse(status, text, retryAfter, nowMs) {
+    if (status === 403 && /Вы забанены на сайте/i.test(text)) {
+      return { kind: 'ban', text: clean(/Вы забанены на сайте[^<]{0,300}/i.exec(text)[0]) };
+    }
+    if (status === 429 || (status === 403 && /слишком часто|слишком много|too many requests|rate limit/i.test(text))) {
+      let wait = 10 * MINUTE;
+      if (retryAfter) {
+        const raw = String(retryAfter).trim();
+        const ms = /^\d+$/.test(raw) ? Number(raw) * 1000 : Date.parse(raw) - nowMs;
+        if (Number.isFinite(ms)) wait = Math.max(wait, ms);
+      }
+      return { kind: 'rate', until: nowMs + wait };
+    }
+    if (status === 0 || status >= 500) return { kind: 'net' };
+    if (status >= 400) return { kind: 'http', status };
+    return { kind: 'ok' };
+  }
+
+  // Не больше RATE_MAX запросов за минуту и не больше RATE_BURST подряд:
+  // любые RATE_BURST + 1 запросов растягиваются минимум на RATE_BURST * RATE_GAP.
+  function limiterDelay(rate, nowMs) {
+    if (rate.pausedUntil && rate.pausedUntil > nowMs) return rate.pausedUntil - nowMs;
+    const recent = rate.times.filter((t) => t > nowMs - RATE_WINDOW);
+    let wait = 0;
+    if (recent.length >= RATE_MAX) wait = Math.max(wait, recent[recent.length - RATE_MAX] + RATE_WINDOW - nowMs);
+    if (recent.length >= RATE_BURST) wait = Math.max(wait, recent[recent.length - RATE_BURST] + RATE_BURST * RATE_GAP - nowMs);
+    return Math.max(0, wait);
+  }
+
+  function limiterRecord(rate, nowMs) {
+    return { times: rate.times.filter((t) => t > nowMs - RATE_WINDOW).concat(nowMs), pausedUntil: rate.pausedUntil || 0 };
+  }
+
+  function createStore(gm, uid) {
+    const key = (name) => `u${uid}:${name}`;
+    const store = {
+      get(name, fallback) {
+        const value = gm.getValue(key(name));
+        return value === undefined || value === null ? fallback : value;
+      },
+      set(name, value) {
+        gm.setValue(key(name), value);
+      },
+      update(name, fallback, fn) {
+        const next = fn(store.get(name, fallback));
+        store.set(name, next);
+        return next;
+      },
+      onChange(name, cb) {
+        if (gm.addValueChangeListener) gm.addValueChangeListener(key(name), (k, oldValue, newValue) => cb(newValue, oldValue));
+      },
+    };
+    return store;
+  }
+
+  async function request(ctx, url, opts) {
+    const fields = opts && opts.fields;
+    for (;;) {
+      const rate = ctx.store.get('rate', NO_RATE);
+      const wait = limiterDelay(rate, ctx.now());
+      if (wait <= 0) {
+        ctx.store.set('rate', limiterRecord(rate, ctx.now()));
+        break;
+      }
+      await ctx.sleep(Math.min(wait, MINUTE));
+    }
+    let res;
+    try {
+      res = await ctx.fetch(url, fields
+        ? { method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams(fields).toString() }
+        : { credentials: 'include' });
+    } catch (e) {
+      throw new RulateError('net', 'нет связи с Rulate');
+    }
+    const text = await res.text();
+    const verdict = classifyResponse(res.status, text, res.headers.get('Retry-After'), ctx.now());
+    if (verdict.kind === 'ban' || verdict.kind === 'rate') {
+      const until = verdict.kind === 'ban' ? ctx.now() + DAY : verdict.until;
+      ctx.store.update('rate', NO_RATE, (r) => Object.assign({}, r, { pausedUntil: until }));
+      if (verdict.kind === 'ban') ctx.store.set('alert', { text: `Rulate: ${verdict.text}`, until });
+      throw new RulateError(verdict.kind, verdict.kind === 'ban' ? verdict.text : 'Rulate просит подождать');
+    }
+    if (verdict.kind === 'net') throw new RulateError('net', `Rulate не отвечает (HTTP ${res.status})`);
+    if (verdict.kind === 'http') throw new RulateError('http', `HTTP ${res.status}`, { status: res.status });
+    return { text, url: res.url || url };
+  }
+
+  // Ведущая вкладка: свободное место, своя метка, устаревшая метка
+  // или вкладка на виду против скрытой.
+  function nextLock(lock, me, nowMs) {
+    if (!lock || lock.tabId === me.tabId || nowMs - lock.at > LOCK_TTL || (me.visible && !lock.visible)) {
+      return { tabId: me.tabId, visible: me.visible, at: nowMs };
+    }
+    return lock;
+  }
+
+  Object.assign(api, { RulateError, classifyResponse, limiterDelay, limiterRecord, createStore, request, nextLock });
+
   // ---- runtime: stat view ----
 
   // ---- runtime: books & loop ----

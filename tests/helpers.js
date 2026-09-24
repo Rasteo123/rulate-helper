@@ -19,3 +19,40 @@ H.activeNoStockHtml = () => {
   }
   return dom.serialize();
 };
+
+// Хранилище GM в памяти. Значения проходят через JSON, как в Tampermonkey.
+H.fakeGm = () => {
+  const data = new Map();
+  const gm = {
+    getValue: (key) => (data.has(key) ? JSON.parse(data.get(key)) : undefined),
+    setValue: (key, value) => { data.set(key, JSON.stringify(value)); },
+    addValueChangeListener: () => 0,
+  };
+  return { gm, data };
+};
+
+// ctx как в браузере, но с поддельными часами, хранилищем и сетью.
+H.fakeCtx = ({ routes, uid = 4745, now = H.NOW } = {}) => {
+  let clock = now;
+  const { gm, data } = H.fakeGm();
+  const calls = [];
+  const ctx = {
+    uid,
+    store: H.core.createStore(gm, uid),
+    now: () => clock,
+    sleep: async (ms) => { clock += ms; },
+    parse: (html) => new JSDOM(html).window.document,
+    fetch: async (url, opts = {}) => {
+      calls.push({ url, method: opts.method || 'GET', body: opts.body || '', headers: opts.headers || {}, credentials: opts.credentials });
+      const r = await routes(url, opts);
+      if (r instanceof Error) throw r;
+      return {
+        status: r.status || 200,
+        url,
+        headers: { get: (name) => (r.headers && r.headers[name]) || null },
+        text: async () => r.body || '',
+      };
+    },
+  };
+  return { ctx, calls, data, advance: (ms) => { clock += ms; } };
+};
