@@ -56,3 +56,48 @@ H.fakeCtx = ({ routes, uid = 4745, now = H.NOW } = {}) => {
   };
   return { ctx, calls, data, advance: (ms) => { clock += ms; } };
 };
+
+// Поддельная страница статистики: помнит выбор, как Rulate.
+// acceptsMultiple: false — сервер применяет только первое поле POST.
+// ignore(fields) → true — сервер молча не применяет такой POST.
+H.statServer = ({ state = {}, acceptsMultiple = true, ignore = () => false } = {}) => {
+  const s = Object.assign({ period: 2, forBooks: 0, by: 2, start: '', end: '', books: '' }, state);
+  const income = { 0: '99999.99', 1: '312.40', 2: '15870.25', 3: '123.45' };
+  const render = () => {
+    const dom = new JSDOM(H.fixture('stat-today.html'));
+    const d = dom.window.document;
+    d.querySelectorAll('button.active').forEach((b) => b.classList.remove('active'));
+    if (s.period !== 3) d.querySelector(`form:not(#custom_period) button[name="period"][value="${s.period}"]`).classList.add('active');
+    d.querySelector('#custom_period input[name="start"]').setAttribute('value', s.period === 3 ? s.start : '');
+    d.querySelector('#custom_period input[name="end"]').setAttribute('value', s.period === 3 ? s.end : '');
+    if (s.forBooks !== 2) d.querySelector(`form:not(#custom_books) button[name="for_books"][value="${s.forBooks}"]`).classList.add('active');
+    d.querySelector('#custom_books input[name="books"]').setAttribute('value', s.forBooks === 2 ? s.books : '');
+    d.querySelectorAll('input[name="by"]').forEach((i) => {
+      if (Number(i.getAttribute('value')) === s.by) i.setAttribute('checked', 'checked');
+      else i.removeAttribute('checked');
+    });
+    d.querySelector('tfoot td:nth-child(3)').textContent = income[s.period];
+    return dom.serialize();
+  };
+  const post = (body) => {
+    const f = Object.fromEntries(new URLSearchParams(body));
+    if (ignore(f)) return;
+    const keys = ['period', 'for_books', 'by'].filter((k) => k in f);
+    for (const k of acceptsMultiple ? keys : keys.slice(0, 1)) {
+      if (k === 'period') {
+        s.period = Number(f.period);
+        if (s.period === 3) Object.assign(s, { start: f.start || '', end: f.end || '' });
+      }
+      if (k === 'for_books') {
+        s.forBooks = Number(f.for_books);
+        if (s.forBooks === 2) s.books = f.books || '';
+      }
+      if (k === 'by') s.by = Number(f.by);
+    }
+  };
+  const route = async (url, opts = {}) => {
+    if (opts.method === 'POST') post(opts.body);
+    return { body: render() };
+  };
+  return { state: s, render, post, route };
+};

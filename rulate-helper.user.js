@@ -437,6 +437,132 @@
 
   // ---- runtime: stat view ----
 
+  const RESTORE_FAILED = 'Не удалось вернуть ваш выбор на странице статистики — проверьте период вручную';
+
+  // Нужны: выбранный период, «Все» и «по переводам» — список книг есть только в этой разбивке.
+  function planStatSwitch(stat, wantPeriod) {
+    if (stat.period == null || stat.forBooks == null || stat.by == null) {
+      return { error: 'не понял, что выбрано на странице статистики' };
+    }
+    const target = { period: wantPeriod, forBooks: 0, by: 2 };
+    const switchFields = {};
+    if (stat.period !== wantPeriod) switchFields.period = String(wantPeriod);
+    if (stat.forBooks !== 0) switchFields.for_books = '0';
+    if (stat.by !== 2) switchFields.by = '2';
+    if (!Object.keys(switchFields).length) return { ready: true, target };
+    const restoreFields = {};
+    if (switchFields.period) {
+      restoreFields.period = String(stat.period);
+      if (stat.period === 3) Object.assign(restoreFields, { start: stat.start, end: stat.end });
+    }
+    if (switchFields.for_books) {
+      restoreFields.for_books = String(stat.forBooks);
+      if (stat.forBooks === 2) restoreFields.books = stat.books;
+    }
+    if (switchFields.by) restoreFields.by = String(stat.by);
+    return { ready: false, target, switchFields, restoreFields };
+  }
+
+  function statMatches(stat, want) {
+    return stat.period === want.period && stat.forBooks === want.forBooks && stat.by === want.by
+      && (want.period !== 3 || (stat.start === want.start && stat.end === want.end))
+      && (want.forBooks !== 2 || stat.books === want.books);
+  }
+
+  function splitFields(fields) {
+    return [['period', 'start', 'end'], ['for_books', 'books'], ['by']]
+      .map((keys) => keys.reduce((group, k) => (k in fields ? Object.assign(group, { [k]: fields[k] }) : group), {}))
+      .filter((group) => Object.keys(group).length);
+  }
+
+  async function fetchStat(ctx, fields) {
+    const res = await request(ctx, `/users/${ctx.uid}/stat`, fields ? { fields } : undefined);
+    return parseStatPage(ctx.parse(res.text));
+  }
+
+  // Сначала все поля одним POST; если сервер принял не всё — по группам.
+  async function postStat(ctx, fields, want) {
+    let view = await fetchStat(ctx, fields);
+    if (statMatches(view, want)) return view;
+    for (const group of splitFields(fields)) view = await fetchStat(ctx, group);
+    return statMatches(view, want) ? view : null;
+  }
+
+  async function restoreStat(ctx) {
+    const pending = ctx.store.get('statRestore', null);
+    if (!pending) return true;
+    let ok = false;
+    try {
+      ok = !!(await postStat(ctx, pending.fields, pending.want));
+    } catch (e) {
+      if (e.kind === 'rate' || e.kind === 'ban') throw e;
+    }
+    ctx.store.set('statRestore', null);
+    if (!ok) ctx.store.set('alert', { text: RESTORE_FAILED, until: ctx.now() + DAY });
+    return ok;
+  }
+
+  async function withStatView(ctx, wantPeriod) {
+    await restoreStat(ctx);
+    const before = await fetchStat(ctx);
+    const plan = planStatSwitch(before, wantPeriod);
+    if (plan.error) throw new RulateError('parse', plan.error);
+    if (plan.ready) return before;
+    ctx.store.set('statRestore', { fields: plan.restoreFields, want: before });
+    let view = null;
+    let failure = null;
+    try {
+      view = await postStat(ctx, plan.switchFields, plan.target);
+    } catch (e) {
+      failure = e;
+    }
+    // На паузе от Rulate возврат доделает runOnce, когда пауза кончится.
+    if (!failure || (failure.kind !== 'rate' && failure.kind !== 'ban')) await restoreStat(ctx);
+    if (failure) throw failure;
+    if (!view) throw new RulateError('parse', 'Rulate не переключил статистику');
+    return view;
+  }
+
+  function addBooks(ctx, ids, prio) {
+    const known = ctx.store.get('books', {});
+    const fresh = ids.filter((id) => !known[id]);
+    if (!fresh.length) return;
+    ctx.store.update('books', {}, (b) => {
+      for (const id of fresh) if (!b[id]) b[id] = newRecord(id);
+      return b;
+    });
+    ctx.store.update('queue', [], (q) => enqueue(q, fresh.map((id) => ({ id, prio, notBefore: 0 }))));
+  }
+
+  async function refreshIncome(ctx) {
+    try {
+      const view = await withStatView(ctx, 1);
+      if (view.income == null) throw new RulateError('parse', 'в статистике нет строки «Всего» или столбца «Доход»');
+      ctx.store.set('income', { value: view.income, dateKey: mskDateKey(ctx.now()), at: ctx.now(), error: null, failedAt: 0 });
+      addBooks(ctx, view.bookIds, 1);
+      return true;
+    } catch (e) {
+      ctx.store.update('income', null, (inc) => Object.assign({ value: null, dateKey: '', at: 0 }, inc, { error: e.message, failedAt: ctx.now() }));
+      if (e.kind === 'rate' || e.kind === 'ban') throw e;
+      return false;
+    }
+  }
+
+  async function rescan(ctx) {
+    const view = await withStatView(ctx, 0);
+    if (!view.bookIds.length) throw new RulateError('parse', 'в статистике за «Всё время» нет книг');
+    ctx.store.update('books', {}, (b) => {
+      for (const id of view.bookIds) if (!b[id]) b[id] = newRecord(id);
+      return b;
+    });
+    ctx.store.update('queue', [], (q) => enqueue(q, view.bookIds.map((id) => ({ id, prio: 2, notBefore: 0 }))));
+    ctx.store.set('crawl', { total: view.bookIds.length, startedAt: ctx.now() });
+  }
+
+  Object.assign(api, {
+    planStatSwitch, statMatches, splitFields, fetchStat, postStat, restoreStat, withStatView, addBooks, refreshIncome, rescan,
+  });
+
   // ---- runtime: books & loop ----
 
   // ---- ui ----
