@@ -45,6 +45,16 @@ test('readBook: 404 — сбой разбора с понятной причин
   assert.equal(b.status, 'new');
 });
 
+test('readBook: страница открылась не под вашим аккаунтом — сбой, книга не «закончилась»', async () => {
+  const foreign = H.activeNoStockHtml().replace('<a href="/users/4745">Профиль</a>', '<a href="/users/1">Профиль</a>');
+  const { ctx } = H.fakeCtx({ routes: bookRoutes(H.statServer(), { 246540: foreign }) });
+  ctx.store.set('books', { 246540: Object.assign(core.newRecord(246540), { status: 'stock', lastAt: NOW - MINUTE, checkAt: NOW }) });
+  await core.readBook(ctx, 246540);
+  const b = ctx.store.get('books', {})[246540];
+  assert.deepEqual([b.status, b.fails], ['stock', 1]);
+  assert.match(b.note, /не под вашим аккаунтом/);
+});
+
 test('runOnce: первый запуск — доход, список книг, потом книги по одной', async () => {
   const server = H.statServer({ state: { period: 1 } });
   const pages = { 231602: fixture('book-done.html'), 246540: fixture('book-stock.html'), 246661: H.activeNoStockHtml() };

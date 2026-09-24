@@ -131,8 +131,10 @@
     }
     const stateDd = stateDt.nextElementSibling;
     const state = stateDd && stateDd.tagName === 'DD' ? clean(stateDd.textContent) : '';
+    const info = stateDt.parentElement;
+    const ownerDd = Array.from(info.querySelectorAll('dd')).find((dd) => /владелец/.test(dd.textContent));
     let ownerUid = null;
-    for (const a of stateDt.parentElement.querySelectorAll('a[href]')) {
+    for (const a of (ownerDd || info).querySelectorAll('a[href]')) {
       const m = USER_HREF.exec(a.getAttribute('href'));
       if (m) {
         ownerUid = Number(m[1]);
@@ -142,8 +144,15 @@
     const rows = Array.from(doc.querySelectorAll('tr.chapter_row'));
     const parts = [];
     for (const row of rows) {
-      const icon = row.querySelector('td.t i.icon-time');
-      if (!icon) continue;
+      const cell = row.querySelector('td.t');
+      const icon = cell && cell.querySelector('i.icon-time');
+      if (!icon) {
+        // Дата после названия, но без значка: Rulate поменял вёрстку, и конец
+        // отложки уже не отличить от смены значка. Лучше сбой, чем ложная тревога.
+        const tail = cell ? Array.from(cell.childNodes).filter((n) => n.nodeName !== 'A').map((n) => n.textContent).join('') : '';
+        if (SCHEDULE_RE.test(tail)) return { ok: false, reason: `вижу дату «${clean(tail)}» без значка отложки — вёрстка Rulate изменилась` };
+        continue;
+      }
       let text = '';
       for (let n = icon.nextSibling; n; n = n.nextSibling) text += n.textContent;
       const p = parseScheduleText(text);
@@ -213,6 +222,9 @@
   }
 
   function applyParse(rec, parsed, nowMs) {
+    const watched = TRACKED.includes(rec.status) || rec.status === 'finished';
+    // У книги, за которой следили, оглавление опустеть не может: страница пришла не целиком.
+    if (parsed.chapters === 0 && watched) return applyFailure(rec, 'оглавление пустое — страница пришла не целиком?', nowMs);
     const r = Object.assign({}, rec, {
       title: parsed.title || rec.title,
       state: parsed.state,
@@ -220,6 +232,7 @@
       checkedAt: nowMs,
       fails: 0,
       note: '',
+      confirm: false,
     });
     if (parsed.stock > 0) {
       r.lastAt = parsed.lastAt;
@@ -236,9 +249,14 @@
       }
       return r;
     }
+    // Отложка пропала раньше срока: перепроверим через 10 минут, прежде чем звать.
+    if (TRACKED.includes(rec.status) && rec.lastAt > nowMs && !rec.confirm) {
+      return Object.assign(r, { status: rec.status, stock: rec.stock, confirm: true, checkAt: nowMs + 10 * MINUTE, note: 'отложка пропала раньше срока — перепроверяю' });
+    }
     r.checkAt = 0;
     if (parsed.chapters > 0 && parsed.state === STATE_ACTIVE) {
       r.status = rec.status === 'dismissed' ? 'dismissed' : 'finished';
+      if (r.lastAt > nowMs) r.lastAt = nowMs;
     } else {
       r.status = 'done';
     }
@@ -611,7 +629,13 @@
       saveBook(ctx, id, (rec) => applyFailure(rec, `страница книги не открылась (${e.message})`, ctx.now()));
       return;
     }
-    const parsed = parseBookPage(ctx.parse(res.text), ctx.now());
+    const doc = ctx.parse(res.text);
+    // Вышли из аккаунта или вошли другим: чужой вид страницы может не показать отложку.
+    if (parseUid(doc) !== ctx.uid) {
+      saveBook(ctx, id, (rec) => applyFailure(rec, 'страница открылась не под вашим аккаунтом — вы вышли из Rulate?', ctx.now()));
+      return;
+    }
+    const parsed = parseBookPage(doc, ctx.now());
     saveBook(ctx, id, (rec) => (parsed.ok ? applyParse(rec, parsed, ctx.now()) : applyFailure(rec, parsed.reason, ctx.now())));
   }
 

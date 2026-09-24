@@ -52,6 +52,18 @@ test('parseBookPage: непонятная дата — сбой с этой да
   assert.equal(r.reason, 'не понял дату «скоро»');
 });
 
+test('parseBookPage: дата в строке без значка часов — сбой «вёрстка изменилась», а не пустая отложка', () => {
+  const html = fixture('book-stock.html').replaceAll('<i class="icon-time"></i>', '');
+  const r = core.parseBookPage(docFrom(html), NOW);
+  assert.equal(r.ok, false);
+  assert.match(r.reason, /без значка отложки/);
+});
+
+test('parseBookPage: владелец — ссылка после слова «владелец», а не первая в блоке', () => {
+  const html = fixture('book-stock.html').replace('<dt>Перевод:</dt>', '<dt>Модератор:</dt> <dd><a href="/users/9999">Мод</a></dd> <dt>Перевод:</dt>');
+  assert.equal(core.parseBookPage(docFrom(html), NOW).ownerUid, 4745);
+});
+
 test('parseStatPage: «Сегодня», «Все», «по переводам»', () => {
   const s = core.parseStatPage(docFrom(fixture('stat-today.html')));
   assert.equal(s.period, 1);

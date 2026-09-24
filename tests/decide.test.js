@@ -55,6 +55,21 @@ test('applyParse: «Завершён», другие состояния и пу�
   assert.equal(core.applyParse(rec({ id: 1, status: 'done' }), parsedStock(NOW + DAY), NOW).status, 'stock');
 });
 
+test('applyParse: пустое оглавление у книги, за которой следили, — сбой, а не done', () => {
+  const r = core.applyParse(rec({ id: 1, status: 'stock', lastAt: NOW + DAY, stock: 5 }), parsedNoStock('В работе', 0), NOW);
+  assert.deepEqual([r.status, r.fails, r.note], ['stock', 1, 'оглавление пустое — страница пришла не целиком?']);
+});
+
+test('applyParse: отложка пропала раньше срока — перепроверка через 10 минут, потом finished', () => {
+  const was = rec({ id: 1, status: 'stock', stock: 40, lastAt: NOW + DAY, checkAt: NOW + DAY + MINUTE });
+  const first = core.applyParse(was, parsedNoStock(), NOW);
+  assert.deepEqual([first.status, first.stock, first.confirm, first.checkAt], ['stock', 40, true, NOW + 10 * MINUTE]);
+  const second = core.applyParse(first, parsedNoStock(), NOW + 10 * MINUTE);
+  assert.equal(second.status, 'finished');
+  assert.equal(second.confirm, false);
+  assert.equal(second.lastAt, NOW + 10 * MINUTE);
+});
+
 test('applyFailure: два сбоя не меняют статус, третий даёт error, удачный разбор обнуляет', () => {
   let r = rec({ id: 1, status: 'stock', lastAt: NOW + DAY });
   r = core.applyFailure(r, 'капча', NOW);
