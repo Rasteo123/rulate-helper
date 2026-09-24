@@ -99,7 +99,8 @@ test('nextLock: захват, продление, перехват устаре�
   assert.deepEqual(core.nextLock(null, me, NOW), { tabId: 'a', visible: true, at: NOW });
   const other = { tabId: 'b', visible: true, at: NOW - 1000 };
   assert.equal(core.nextLock(other, me, NOW), other);
-  assert.equal(core.nextLock({ ...other, at: NOW - 31000 }, me, NOW).tabId, 'a');
+  assert.equal(core.nextLock({ ...other, at: NOW - 60000 }, me, NOW).tabId, 'b');
+  assert.equal(core.nextLock({ ...other, at: NOW - 151000 }, me, NOW).tabId, 'a');
   assert.equal(core.nextLock({ ...other, visible: false }, me, NOW).tabId, 'a');
   assert.equal(core.nextLock({ ...other, visible: false }, { tabId: 'a', visible: false }, NOW).tabId, 'b');
   assert.deepEqual(core.nextLock({ tabId: 'a', visible: true, at: NOW - 9000 }, me, NOW), { tabId: 'a', visible: true, at: NOW });

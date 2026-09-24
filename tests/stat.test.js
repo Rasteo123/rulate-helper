@@ -67,12 +67,22 @@ test('refreshIncome: произвольные период и список во�
   assert.equal(ctx.store.get('alert', null), null);
 });
 
-test('refreshIncome: Rulate не вернул выбор — предупреждение', async () => {
+test('refreshIncome: Rulate не вернул выбор — три попытки с паузой, потом предупреждение', async () => {
   const server = H.statServer({ state: { period: 2 }, ignore: (f) => f.period === '2' });
-  const { ctx } = H.fakeCtx({ routes: server.route });
+  const { ctx, advance } = H.fakeCtx({ routes: server.route });
   assert.equal(await core.refreshIncome(ctx), true);
-  assert.equal(ctx.store.get('alert', null).text, 'Не удалось вернуть ваш выбор на странице статистики — проверьте период вручную');
+  let slot = ctx.store.get('statRestore', null);
+  assert.deepEqual([slot.attempts, slot.nextAt], [1, ctx.now() + 5 * MINUTE]);
+  assert.equal(ctx.store.get('restoreAlert', null), null);
+  advance(5 * MINUTE);
+  assert.equal(await core.restoreStat(ctx), false);
+  slot = ctx.store.get('statRestore', null);
+  assert.deepEqual([slot.attempts, slot.nextAt], [2, ctx.now() + 10 * MINUTE]);
+  advance(10 * MINUTE);
+  assert.equal(await core.restoreStat(ctx), false);
   assert.equal(ctx.store.get('statRestore', null), null);
+  assert.equal(ctx.store.get('restoreAlert', null).text, 'Не удалось вернуть ваш выбор на странице статистики — проверьте период вручную');
+  assert.equal(ctx.store.get('alert', null), null);
 });
 
 test('refreshIncome: новые книги из «Сегодня» встают в очередь с приоритетом 1', async () => {

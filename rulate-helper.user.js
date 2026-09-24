@@ -301,9 +301,10 @@
     const soon = (b) => (b.lastAt == null ? Number.MAX_SAFE_INTEGER : b.lastAt);
     const tracking = list.filter((b) => TRACKED.includes(b.status) || b.status === 'error').sort((a, b) => soon(a) - soon(b));
     const checkedAt = list.reduce((m, b) => Math.max(m, b.checkedAt || 0), 0);
-    const alerts = [];
-    if (alert && alert.text && (!alert.until || alert.until > nowMs)) alerts.push(alert.text);
-    if (rate && rate.pausedUntil > nowMs && !(alert && alert.until === rate.pausedUntil)) {
+    // alert — одно предупреждение или список (общее и про возврат статистики).
+    const active = [].concat(alert || []).filter((a) => a && a.text && (!a.until || a.until > nowMs));
+    const alerts = active.map((a) => a.text);
+    if (rate && rate.pausedUntil > nowMs && !active.some((a) => a.until === rate.pausedUntil)) {
       alerts.push(`Rulate просит подождать до ${mskTime(rate.pausedUntil)} МСК`);
     }
     return {
@@ -326,8 +327,10 @@
   const RATE_MAX = 8;
   const RATE_BURST = 3;
   const RATE_GAP = RATE_WINDOW / RATE_MAX;
-  const LOCK_TTL = 30 * 1000;
+  // Скрытую вкладку Chrome будит раз в минуту: метка должна пережить такой сон.
+  const LOCK_TTL = 150 * 1000;
   const NO_RATE = { times: [], pausedUntil: 0 };
+  const LOCK_BUSY = { busy: true };
 
   class RulateError extends Error {
     constructor(kind, message, extra) {
@@ -403,6 +406,8 @@
       }
       await ctx.sleep(Math.min(wait, MINUTE));
     }
+    // Пока вкладка ждала темпа, место ведущей могла забрать другая.
+    if (ctx.isLeader && !ctx.isLeader()) throw new RulateError('lost', 'эта вкладка больше не ведущая');
     let res;
     try {
       res = await ctx.fetch(url, fields
@@ -433,11 +438,14 @@
     return lock;
   }
 
-  Object.assign(api, { RulateError, classifyResponse, limiterDelay, limiterRecord, createStore, request, nextLock });
+  Object.assign(api, { LOCK_BUSY, RulateError, classifyResponse, limiterDelay, limiterRecord, createStore, request, nextLock });
 
   // ---- runtime: stat view ----
 
   const RESTORE_FAILED = 'Не удалось вернуть ваш выбор на странице статистики — проверьте период вручную';
+  const RESTORE_ATTEMPTS = 3;
+  // Эти ошибки не про статистику: пауза Rulate или смена ведущей вкладки. Возврат ждёт.
+  const isPause = (e) => !!e && (e.kind === 'rate' || e.kind === 'ban' || e.kind === 'lost');
 
   // Нужны: выбранный период, «Все» и «по переводам» — список книг есть только в этой разбивке.
   function planStatSwitch(stat, wantPeriod) {
@@ -488,6 +496,8 @@
     return statMatches(view, want) ? view : null;
   }
 
+  // Возвращает выбор пользователя. Сбой не бросает слот: повтор через 5 и 10 минут,
+  // и только после третьей неудачи — предупреждение.
   async function restoreStat(ctx) {
     const pending = ctx.store.get('statRestore', null);
     if (!pending) return true;
@@ -495,15 +505,24 @@
     try {
       ok = !!(await postStat(ctx, pending.fields, pending.want));
     } catch (e) {
-      if (e.kind === 'rate' || e.kind === 'ban') throw e;
+      if (isPause(e)) throw e;
     }
-    ctx.store.set('statRestore', null);
-    if (!ok) ctx.store.set('alert', { text: RESTORE_FAILED, until: ctx.now() + DAY });
-    return ok;
+    if (ok) {
+      ctx.store.set('statRestore', null);
+      return true;
+    }
+    const attempts = (pending.attempts || 0) + 1;
+    if (attempts >= RESTORE_ATTEMPTS) {
+      ctx.store.set('statRestore', null);
+      ctx.store.set('restoreAlert', { text: RESTORE_FAILED, until: ctx.now() + DAY });
+    } else {
+      ctx.store.set('statRestore', Object.assign({}, pending, { attempts, nextAt: ctx.now() + attempts * 5 * MINUTE }));
+    }
+    return false;
   }
 
   async function withStatView(ctx, wantPeriod) {
-    await restoreStat(ctx);
+    if (!(await restoreStat(ctx))) throw new RulateError('pending', 'статистика ещё не возвращена');
     const before = await fetchStat(ctx);
     const plan = planStatSwitch(before, wantPeriod);
     if (plan.error) throw new RulateError('parse', plan.error);
@@ -516,8 +535,8 @@
     } catch (e) {
       failure = e;
     }
-    // На паузе от Rulate возврат доделает runOnce, когда пауза кончится.
-    if (!failure || (failure.kind !== 'rate' && failure.kind !== 'ban')) await restoreStat(ctx);
+    // На паузе от Rulate или после смены ведущей возврат доделает runOnce.
+    if (!isPause(failure)) await restoreStat(ctx);
     if (failure) throw failure;
     if (!view) throw new RulateError('parse', 'Rulate не переключил статистику');
     return view;
@@ -542,8 +561,9 @@
       addBooks(ctx, view.bookIds, 1);
       return true;
     } catch (e) {
+      if (e.kind === 'lost') throw e;
       ctx.store.update('income', null, (inc) => Object.assign({ value: null, dateKey: '', at: 0 }, inc, { error: e.message, failedAt: ctx.now() }));
-      if (e.kind === 'rate' || e.kind === 'ban') throw e;
+      if (isPause(e)) throw e;
       return false;
     }
   }
@@ -595,35 +615,52 @@
     saveBook(ctx, id, (rec) => (parsed.ok ? applyParse(rec, parsed, ctx.now()) : applyFailure(rec, parsed.reason, ctx.now())));
   }
 
-  // Одна единица работы ведущей вкладки. Порядок: пауза, прерванный возврат
-  // статистики, доход, список книг, одна книга.
-  async function runOnce(ctx) {
-    const now = ctx.now();
-    if (ctx.store.get('rate', NO_RATE).pausedUntil > now) return 'paused';
-    if (ctx.store.get('statRestore', null)) {
-      await restoreStat(ctx);
-      return 'restore';
-    }
+  // Статистику трогает только одна вкладка за раз. ctx.lock — navigator.locks с ifAvailable:
+  // занято — сразу LOCK_BUSY. Без ctx.lock работа идёт как есть.
+  function withLock(ctx, fn) {
+    return ctx.lock ? ctx.lock(`rh-stat-u${ctx.uid}`, fn) : fn();
+  }
+
+  // Что нужно сделать со статистикой. Пока висит возврат, остальное ждёт.
+  function statJob(ctx, nowMs) {
+    const pending = ctx.store.get('statRestore', null);
+    if (pending) return (pending.nextAt || 0) <= nowMs ? 'restore' : null;
     const tasks = ctx.store.get('tasks', {});
     const backoff = ctx.store.get('backoff', {});
-    if (tasks.refreshIncome || (incomeStale(ctx.store.get('income', null), now) && !(backoff.income > now))) {
+    if (tasks.refreshIncome || (incomeStale(ctx.store.get('income', null), nowMs) && !(backoff.income > nowMs))) return 'income';
+    if (tasks.rescan || (!ctx.store.get('crawl', null) && !(backoff.rescan > nowMs))) return 'rescan';
+    return null;
+  }
+
+  async function runStatJob(ctx, job) {
+    if (job === 'restore') {
+      await restoreStat(ctx);
+      return;
+    }
+    if (job === 'income') {
       const ok = await refreshIncome(ctx);
       ctx.store.update('tasks', {}, (t) => Object.assign({}, t, { refreshIncome: 0 }));
       ctx.store.update('backoff', {}, (b) => Object.assign({}, b, { income: ok ? 0 : ctx.now() + 5 * MINUTE }));
-      return 'income';
+      return;
     }
-    if (tasks.rescan || (!ctx.store.get('crawl', null) && !(backoff.rescan > now))) {
-      try {
-        await rescan(ctx);
-        ctx.store.update('backoff', {}, (b) => Object.assign({}, b, { rescan: 0 }));
-      } catch (e) {
-        if (e.kind === 'rate' || e.kind === 'ban') throw e;
-        ctx.store.update('backoff', {}, (b) => Object.assign({}, b, { rescan: ctx.now() + 5 * MINUTE }));
-        ctx.store.set('alert', { text: `Не удалось взять список книг: ${e.message}`, until: ctx.now() + 5 * MINUTE });
-      }
-      ctx.store.update('tasks', {}, (t) => Object.assign({}, t, { rescan: 0 }));
-      return 'rescan';
+    try {
+      await rescan(ctx);
+      ctx.store.update('backoff', {}, (b) => Object.assign({}, b, { rescan: 0 }));
+    } catch (e) {
+      if (isPause(e)) throw e;
+      ctx.store.update('backoff', {}, (b) => Object.assign({}, b, { rescan: ctx.now() + 5 * MINUTE }));
+      ctx.store.set('alert', { text: `Не удалось взять список книг: ${e.message}`, until: ctx.now() + 5 * MINUTE });
     }
+    ctx.store.update('tasks', {}, (t) => Object.assign({}, t, { rescan: 0 }));
+  }
+
+  // Одна единица работы ведущей вкладки. Порядок: пауза, статистика (возврат,
+  // доход, список книг) под блокировкой, потом одна книга.
+  async function runOnce(ctx) {
+    const now = ctx.now();
+    if (ctx.store.get('rate', NO_RATE).pausedUntil > now) return 'paused';
+    const job = statJob(ctx, now);
+    if (job && (await withLock(ctx, () => runStatJob(ctx, job))) !== LOCK_BUSY) return job;
     const id = pickNext(ctx.store.get('queue', []), ctx.store.get('books', {}), now);
     if (id == null) return 'idle';
     await readBook(ctx, id);
@@ -863,30 +900,36 @@
     });
   }
 
+  function isLeaderOf(ctx, me) {
+    const lock = ctx.store.get('lock', null);
+    return !!lock && lock.tabId === me.tabId;
+  }
+
+  // Такт ведущей вкладки: продлить свою метку или забрать устаревшую / у скрытой.
+  function leaderBeat(ctx, me) {
+    if (ctx.doc) me.visible = ctx.doc.visibilityState === 'visible';
+    const lock = nextLock(ctx.store.get('lock', null), me, ctx.now());
+    if (lock.tabId === me.tabId) ctx.store.set('lock', lock);
+    return isLeaderOf(ctx, me);
+  }
+
   function startLeaderLoop(ctx, me) {
-    const isLeader = () => {
-      const lock = ctx.store.get('lock', null);
-      return !!lock && lock.tabId === me.tabId;
-    };
-    const beat = () => {
-      me.visible = ctx.doc.visibilityState === 'visible';
-      const lock = nextLock(ctx.store.get('lock', null), me, ctx.now());
-      if (lock.tabId === me.tabId) ctx.store.set('lock', lock);
-    };
+    ctx.isLeader = () => isLeaderOf(ctx, me);
+    const beat = () => leaderBeat(ctx, me);
     beat();
     setInterval(beat, 10 * 1000);
     ctx.doc.addEventListener('visibilitychange', beat);
     ctx.win.addEventListener('pagehide', () => {
-      if (isLeader()) ctx.store.set('lock', null);
+      if (ctx.isLeader()) ctx.store.set('lock', null);
     });
     (async () => {
       for (;;) {
         let result = 'idle';
-        if (isLeader()) {
+        if (ctx.isLeader()) {
           try {
             result = await runOnce(ctx);
           } catch (e) {
-            if (!(e && (e.kind === 'rate' || e.kind === 'ban'))) console.warn('[Rulate Helper]', e);
+            if (!isPause(e)) console.warn('[Rulate Helper]', e);
           }
         }
         await ctx.sleep(result === 'idle' || result === 'paused' ? 5000 : 1000);
@@ -908,6 +951,9 @@
       sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
       fetch: (url, opts) => fetch(url, opts),
       parse: (html) => new DOMParser().parseFromString(html, 'text/html'),
+      lock: typeof navigator !== 'undefined' && navigator.locks && navigator.locks.request
+        ? (name, fn) => navigator.locks.request(name, { ifAvailable: true }, (held) => (held ? fn() : LOCK_BUSY))
+        : null,
     };
     const path = location.pathname;
     const book = /^\/book\/(\d+)\/?$/.exec(path);
@@ -933,7 +979,7 @@
       if (bellUi) {
         paintBell(bellUi);
         const model = bellModel(ctx.store.get('books', {}), ctx.store.get('crawl', null), ctx.store.get('queue', []),
-          ctx.store.get('alert', null), ctx.store.get('rate', NO_RATE), now);
+          [ctx.store.get('alert', null), ctx.store.get('restoreAlert', null)], ctx.store.get('rate', NO_RATE), now);
         renderBell(bellUi, model, handlers);
       }
     }
@@ -951,13 +997,13 @@
       const el = doc.getElementById(id);
       if (el) el.addEventListener('click', () => setTimeout(renderAll, 300));
     }
-    for (const name of ['income', 'books', 'queue', 'crawl', 'alert']) ctx.store.onChange(name, renderAll);
+    for (const name of ['income', 'books', 'queue', 'crawl', 'alert', 'restoreAlert', 'rate']) ctx.store.onChange(name, renderAll);
     renderAll();
     setInterval(renderAll, 30 * 1000);
     startLeaderLoop(ctx, { tabId: Math.random().toString(36).slice(2) + Date.now().toString(36), visible: doc.visibilityState === 'visible' });
   }
 
-  Object.assign(api, { onBookPage, onFormSend, hookForms });
+  Object.assign(api, { onBookPage, onFormSend, hookForms, isLeaderOf, leaderBeat });
 
   // ---- exports ----
 

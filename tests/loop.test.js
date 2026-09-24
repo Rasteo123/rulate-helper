@@ -106,6 +106,16 @@ test('runOnce: сначала доделывает прерванный возв
   assert.equal(ctx.store.get('statRestore', null), null);
 });
 
+test('runOnce: пока возврат статистики ждёт повтора, статистику не трогает, читает книги', async () => {
+  const server = H.statServer({ state: { period: 1 } });
+  const { ctx, calls } = H.fakeCtx({ routes: bookRoutes(server, { 246540: fixture('book-stock.html') }) });
+  ctx.store.set('statRestore', { fields: { period: '2' }, want: { period: 2, forBooks: 0, by: 2, start: '', end: '', books: '' }, attempts: 1, nextAt: NOW + MINUTE });
+  ctx.store.set('queue', [{ id: 246540, prio: 2, notBefore: 0 }]);
+  assert.equal(await core.runOnce(ctx), 'book');
+  assert.deepEqual(calls.map((c) => c.url), ['/book/246540']);
+  assert.equal(server.state.period, 1);
+});
+
 test('runOnce: «Пересканировать всё» идёт даже при отложенном повторе', async () => {
   const server = H.statServer({ state: { period: 1 } });
   const { ctx } = H.fakeCtx({ routes: server.route });

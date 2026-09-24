@@ -31,13 +31,26 @@ H.fakeGm = () => {
   return { gm, data };
 };
 
+// Межвкладочная блокировка в памяти: занята — сразу LOCK_BUSY, как navigator.locks с ifAvailable.
+H.fakeLocks = () => {
+  const held = new Set();
+  return (name, fn) => {
+    if (held.has(name)) return Promise.resolve(H.core.LOCK_BUSY);
+    held.add(name);
+    return Promise.resolve().then(fn).finally(() => held.delete(name));
+  };
+};
+
 // ctx как в браузере, но с поддельными часами, хранилищем и сетью.
-H.fakeCtx = ({ routes, uid = 4745, now = H.NOW } = {}) => {
+// Две «вкладки» получают общий gm и общую lock.
+H.fakeCtx = ({ routes, uid = 4745, now = H.NOW, gm: sharedGm, lock, isLeader } = {}) => {
   let clock = now;
-  const { gm, data } = H.fakeGm();
+  const { gm, data } = sharedGm ? { gm: sharedGm, data: null } : H.fakeGm();
   const calls = [];
   const ctx = {
     uid,
+    lock,
+    isLeader,
     store: H.core.createStore(gm, uid),
     now: () => clock,
     sleep: async (ms) => { clock += ms; },
