@@ -94,6 +94,15 @@ test('refreshIncome: новые книги из «Сегодня» встают 
   assert.deepEqual(Object.keys(ctx.store.get('books', {})).sort(), ['231602', '246540', '246661']);
 });
 
+test('refreshIncome: баланс со страницы статистики запоминается молча — доход и так свежий', async () => {
+  const server = H.statServer({ state: { period: 1 } });
+  const { ctx } = H.fakeCtx({ routes: server.route });
+  ctx.store.set('balance', { value: 1000, at: NOW - 1000 });
+  await core.refreshIncome(ctx);
+  assert.equal(ctx.store.get('balance', null).value, 1234.56);
+  assert.equal(ctx.store.get('tasks', {}).balanceChanged, undefined);
+});
+
 test('refreshIncome: ошибка оставляет прежнее число и пишет причину', async () => {
   const { ctx, calls } = H.fakeCtx({ routes: async () => ({ body: '<html><body>техработы</body></html>' }) });
   ctx.store.set('income', { value: 10, dateKey: '2026-09-24', at: NOW - HOUR, error: null, failedAt: 0 });

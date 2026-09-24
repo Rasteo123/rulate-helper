@@ -64,8 +64,14 @@ test('parseBookPage: владелец — ссылка после слова «�
   assert.equal(core.parseBookPage(docFrom(html), NOW).ownerUid, 4745);
 });
 
+test('parseBalance: баланс из шапки; нет шапки — null', () => {
+  assert.equal(core.parseBalance(docFrom(`<html><body>${fixture('header.html')}</body></html>`)), 1234.56);
+  assert.equal(core.parseBalance(docFrom('<html><body></body></html>')), null);
+});
+
 test('parseStatPage: «Сегодня», «Все», «по переводам»', () => {
   const s = core.parseStatPage(docFrom(fixture('stat-today.html')));
+  assert.equal(s.balance, 1234.56);
   assert.equal(s.period, 1);
   assert.equal(s.forBooks, 0);
   assert.equal(s.by, 2);
@@ -89,5 +95,5 @@ test('parseStatPage: произвольные период и список уз�
 
 test('parseStatPage: страница без кнопок и таблицы — всё пусто', () => {
   const s = core.parseStatPage(docFrom('<html><body>техработы</body></html>'));
-  assert.deepEqual(s, { period: null, forBooks: null, by: null, start: '', end: '', books: '', income: null, bookIds: [] });
+  assert.deepEqual(s, { period: null, forBooks: null, by: null, start: '', end: '', books: '', income: null, bookIds: [], balance: null });
 });

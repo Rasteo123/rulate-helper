@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Rulate Helper: доход и отложка
 // @namespace    Rasteo123/rulate-helper
-// @version      1.0.3
+// @version      1.1.0
 // @description  Доход за сегодня под балансом и колокольчик, когда отложка книги закончилась
 // @homepageURL  https://github.com/Rasteo123/rulate-helper
 // @supportURL   https://github.com/Rasteo123/rulate-helper/issues
@@ -130,6 +130,14 @@
     return null;
   }
 
+  // Баланс RC из шапки: «6 993.75» → 6993.75. \s в JS ловит и неразрывный пробел.
+  function parseBalance(doc) {
+    const el = doc.querySelector('.main-header-balance span') || doc.querySelector('.main-header-avatar_dropdown-menu_payments-balance span');
+    if (!el) return null;
+    const value = parseFloat(el.textContent.replace(/\s/g, '').replace(',', '.'));
+    return Number.isFinite(value) ? value : null;
+  }
+
   function parseBookPage(doc, nowMs) {
     const h1 = doc.querySelector('h1');
     const stateDt = Array.from(doc.querySelectorAll('dl.info dt')).find((dt) => /Состояние перевода/.test(dt.textContent));
@@ -214,10 +222,10 @@
       const m = /^\/book\/(\d+)\/stat$/.exec(a.getAttribute('href'));
       if (m && !bookIds.includes(Number(m[1]))) bookIds.push(Number(m[1]));
     }
-    return { period, forBooks, by, start, end, books, income, bookIds };
+    return { period, forBooks, by, start, end, books, income, bookIds, balance: parseBalance(doc) };
   }
 
-  Object.assign(api, { parseUid, parseBookPage, parseStatPage });
+  Object.assign(api, { parseUid, parseBalance, parseBookPage, parseStatPage });
 
   // ---- core: decisions ----
 
@@ -614,6 +622,7 @@
       const view = await withStatView(ctx, 1);
       if (view.income == null) throw new RulateError('parse', 'в статистике нет строки «Всего» или столбца «Доход»');
       ctx.store.set('income', { value: view.income, dateKey: mskDateKey(ctx.now()), at: ctx.now(), error: null, failedAt: 0 });
+      noteBalance(ctx, view.balance, true);
       addBooks(ctx, view.bookIds, 1);
       return true;
     } catch (e) {
@@ -626,6 +635,7 @@
 
   async function rescan(ctx) {
     const view = await withStatView(ctx, 0);
+    noteBalance(ctx, view.balance);
     if (!view.bookIds.length) throw new RulateError('parse', 'в статистике за «Всё время» нет книг');
     ctx.store.update('books', {}, (b) => {
       for (const id of view.bookIds) if (!b[id]) b[id] = newRecord(id);
@@ -649,6 +659,16 @@
       return b;
     });
     ctx.store.update('queue', [], (q) => dequeue(q, id, ctx.now()));
+  }
+
+  // Баланс в шапке поменялся — пришли деньги (или вы их потратили): доход пора обновить,
+  // не дожидаясь 15 минут. silent — доход уже свежий на этот баланс, просить незачем.
+  function noteBalance(ctx, value, silent) {
+    if (value == null) return;
+    const prev = ctx.store.get('balance', null);
+    if (prev && prev.value === value) return;
+    ctx.store.set('balance', { value, at: ctx.now() });
+    if (prev && !silent) ctx.store.update('tasks', {}, (t) => Object.assign({}, t, { balanceChanged: ctx.now() }));
   }
 
   async function readBook(ctx, id) {
@@ -680,6 +700,7 @@
       ctx.store.set('alert', { text: `Rulate открылся не под вашим аккаунтом — вы вышли? Проверю снова в ${mskTime(until)} МСК`, until });
       return;
     }
+    noteBalance(ctx, parseBalance(doc));
     const parsed = parseBookPage(doc, ctx.now());
     saveBook(ctx, id, (rec) => (parsed.ok ? applyParse(rec, parsed, ctx.now()) : applyFailure(rec, parsed.reason, ctx.now())));
   }
@@ -696,7 +717,10 @@
     if (pending) return (pending.nextAt || 0) <= nowMs ? 'restore' : null;
     const tasks = ctx.store.get('tasks', {});
     const backoff = ctx.store.get('backoff', {});
-    if (tasks.refreshIncome || (incomeStale(ctx.store.get('income', null), nowMs) && !(backoff.income > nowMs))) return 'income';
+    const income = ctx.store.get('income', null);
+    // Баланс поменялся: доход обновляем сразу, но не чаще раза в минуту и не во время паузы после сбоя.
+    const balanceNews = tasks.balanceChanged && !(income && nowMs - income.at < MINUTE) && !(backoff.income > nowMs);
+    if (tasks.refreshIncome || balanceNews || (incomeStale(income, nowMs) && !(backoff.income > nowMs))) return 'income';
     if (tasks.rescan || (!ctx.store.get('crawl', null) && !(backoff.rescan > nowMs))) return 'rescan';
     return null;
   }
@@ -707,8 +731,14 @@
       return;
     }
     if (job === 'income') {
+      const started = ctx.now();
       const ok = await refreshIncome(ctx);
-      ctx.store.update('tasks', {}, (t) => Object.assign({}, t, { refreshIncome: 0 }));
+      // Сбрасываем только просьбы, поданные до начала: новое изменение баланса,
+      // замеченное другой вкладкой во время обновления, не теряется.
+      ctx.store.update('tasks', {}, (t) => Object.assign({}, t, {
+        refreshIncome: t.refreshIncome > started ? t.refreshIncome : 0,
+        balanceChanged: t.balanceChanged > started ? t.balanceChanged : 0,
+      }));
       ctx.store.update('backoff', {}, (b) => Object.assign({}, b, { income: ok ? 0 : ctx.now() + 5 * MINUTE }));
       return;
     }
@@ -736,7 +766,7 @@
     return 'book';
   }
 
-  Object.assign(api, { saveBook, readBook, runOnce });
+  Object.assign(api, { saveBook, noteBalance, readBook, runOnce });
 
   // ---- ui ----
 
@@ -1045,6 +1075,7 @@
     // Без блокировки две вкладки могут одновременно переключать статистику.
     const noLock = ctx.lock ? null : { text: 'Браузер не дал блокировку между вкладками — держите Rulate открытым в одной вкладке' };
     const path = location.pathname;
+    noteBalance(ctx, parseBalance(doc));
     const book = /^\/book\/(\d+)\/?$/.exec(path);
     if (book) onBookPage(ctx, Number(book[1]));
     hookForms(ctx, path);

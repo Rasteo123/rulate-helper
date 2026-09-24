@@ -115,6 +115,61 @@ test('обход: прогресс растёт с каждой книгой, д
   assert.equal(progress(), null);
 });
 
+test('noteBalance: первый раз запоминает, изменение просит обновить доход, silent — нет', () => {
+  const { ctx } = H.fakeCtx({ routes: async () => ({ body: '' }) });
+  core.noteBalance(ctx, 100);
+  assert.deepEqual(ctx.store.get('balance', null), { value: 100, at: NOW });
+  assert.equal(ctx.store.get('tasks', {}).balanceChanged, undefined);
+  core.noteBalance(ctx, 100);
+  assert.equal(ctx.store.get('tasks', {}).balanceChanged, undefined);
+  core.noteBalance(ctx, 105.5);
+  assert.equal(ctx.store.get('tasks', {}).balanceChanged, NOW);
+  ctx.store.set('tasks', {});
+  core.noteBalance(ctx, 110, true);
+  assert.equal(ctx.store.get('balance', null).value, 110);
+  assert.equal(ctx.store.get('tasks', {}).balanceChanged, undefined);
+  core.noteBalance(ctx, null);
+  assert.equal(ctx.store.get('balance', null).value, 110);
+});
+
+test('runOnce: баланс изменился — доход обновляется сразу, но не чаще раза в минуту', async () => {
+  const server = H.statServer({ state: { period: 1 } });
+  const { ctx, advance } = H.fakeCtx({ routes: server.route });
+  ctx.store.set('crawl', { total: 0, startedAt: NOW });
+  ctx.store.set('income', { value: 1, dateKey: '2026-09-24', at: NOW - 30 * 1000, error: null, failedAt: 0 });
+  ctx.store.set('tasks', { balanceChanged: NOW });
+  assert.equal(await core.runOnce(ctx), 'idle');
+  advance(30 * 1000);
+  assert.equal(await core.runOnce(ctx), 'income');
+  assert.equal(ctx.store.get('income', null).value, 312.40);
+  assert.equal(ctx.store.get('tasks', {}).balanceChanged, 0);
+});
+
+test('runOnce: новое изменение баланса во время обновления дохода не теряется', async () => {
+  const server = H.statServer({ state: { period: 1 } });
+  let ctxRef;
+  const routes = async (url, opts) => {
+    ctxRef.store.update('tasks', {}, (t) => Object.assign({}, t, { balanceChanged: ctxRef.now() + 1 }));
+    return server.route(url, opts);
+  };
+  const { ctx } = H.fakeCtx({ routes });
+  ctxRef = ctx;
+  ctx.store.set('crawl', { total: 0, startedAt: NOW });
+  ctx.store.set('tasks', { refreshIncome: NOW });
+  assert.equal(await core.runOnce(ctx), 'income');
+  assert.equal(ctx.store.get('tasks', {}).balanceChanged, NOW + 1);
+  assert.equal(ctx.store.get('tasks', {}).refreshIncome, 0);
+});
+
+test('readBook: баланс в скачанной странице изменился — просит обновить доход', async () => {
+  const withBalance = (v) => fixture('book-stock.html').replace('<h1>', `<div class="main-header-balance"><a href="/payments"><span>${v}</span></a></div>\n<h1>`);
+  const { ctx } = H.fakeCtx({ routes: bookRoutes(H.statServer(), { 246540: withBalance('1 300.00') }) });
+  ctx.store.set('balance', { value: 1234.56, at: NOW - 1000 });
+  await core.readBook(ctx, 246540);
+  assert.equal(ctx.store.get('balance', null).value, 1300);
+  assert.equal(ctx.store.get('tasks', {}).balanceChanged, NOW);
+});
+
 test('runOnce: через минуту после последней главы находит закончившуюся отложку', async () => {
   const { ctx } = H.fakeCtx({ routes: bookRoutes(H.statServer({ state: { period: 1 } }), { 246540: H.activeNoStockHtml() }) });
   ctx.store.set('income', { value: 1, dateKey: '2026-09-24', at: NOW, error: null, failedAt: 0 });
