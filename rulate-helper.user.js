@@ -205,6 +205,121 @@
 
   // ---- core: decisions ----
 
+  const STATE_ACTIVE = 'В работе';
+  const TRACKED = ['stock', 'stalled'];
+
+  function newRecord(id, title) {
+    return { id, title: title || '', state: '', stock: 0, lastAt: null, status: 'new', checkAt: 0, checkedAt: 0, fails: 0, note: '' };
+  }
+
+  function applyParse(rec, parsed, nowMs) {
+    const r = Object.assign({}, rec, {
+      title: parsed.title || rec.title,
+      state: parsed.state,
+      stock: parsed.stock,
+      checkedAt: nowMs,
+      fails: 0,
+      note: '',
+    });
+    if (parsed.stock > 0) {
+      r.lastAt = parsed.lastAt;
+      if (parsed.lastAt > nowMs) {
+        r.status = 'stock';
+        r.checkAt = parsed.lastAt + MINUTE;
+      } else if (nowMs - parsed.lastAt < HOUR) {
+        r.status = 'stock';
+        r.checkAt = nowMs + 5 * MINUTE;
+      } else {
+        r.status = 'stalled';
+        r.checkAt = nowMs + HOUR;
+        r.note = 'главы не вышли — таймер выключен?';
+      }
+      return r;
+    }
+    r.checkAt = 0;
+    if (parsed.chapters > 0 && parsed.state === STATE_ACTIVE) {
+      r.status = rec.status === 'dismissed' ? 'dismissed' : 'finished';
+    } else {
+      r.status = 'done';
+    }
+    return r;
+  }
+
+  function applyFailure(rec, reason, nowMs) {
+    const fails = (rec.fails || 0) + 1;
+    return Object.assign({}, rec, {
+      fails,
+      note: reason,
+      checkedAt: nowMs,
+      checkAt: nowMs + 30 * MINUTE,
+      status: fails >= 3 ? 'error' : rec.status,
+    });
+  }
+
+  function enqueue(queue, items) {
+    const byId = new Map(queue.map((q) => [q.id, q]));
+    for (const it of items) {
+      const cur = byId.get(it.id);
+      const notBefore = it.notBefore || 0;
+      byId.set(it.id, cur
+        ? { id: it.id, prio: Math.min(cur.prio, it.prio), notBefore: Math.max(cur.notBefore, notBefore) }
+        : { id: it.id, prio: it.prio, notBefore });
+    }
+    return Array.from(byId.values());
+  }
+
+  function dequeue(queue, id) {
+    return queue.filter((q) => q.id !== id);
+  }
+
+  function pickNext(queue, books, nowMs) {
+    const ready = queue.filter((q) => q.notBefore <= nowMs).sort((a, b) => a.prio - b.prio || a.notBefore - b.notBefore);
+    if (ready.length && ready[0].prio === 0) return ready[0].id;
+    let due = null;
+    for (const b of Object.values(books)) {
+      if (b.checkAt && b.checkAt <= nowMs && (!due || b.checkAt < due.checkAt)) due = b;
+    }
+    if (due) return due.id;
+    return ready.length ? ready[0].id : null;
+  }
+
+  function crawlProgress(crawl, queue) {
+    if (!crawl || !crawl.total) return null;
+    const left = queue.filter((q) => q.prio === 2).length;
+    return left ? { done: crawl.total - left, total: crawl.total } : null;
+  }
+
+  function incomeStale(income, nowMs) {
+    if (!income || income.value == null) return true;
+    if (income.dateKey !== mskDateKey(nowMs)) return true;
+    return nowMs - income.at > 15 * MINUTE;
+  }
+
+  function bellModel(books, crawl, queue, alert, rate, nowMs) {
+    const list = Object.values(books);
+    const finished = list.filter((b) => b.status === 'finished').sort((a, b) => (b.lastAt || 0) - (a.lastAt || 0));
+    const soon = (b) => (b.lastAt == null ? Number.MAX_SAFE_INTEGER : b.lastAt);
+    const tracking = list.filter((b) => TRACKED.includes(b.status) || b.status === 'error').sort((a, b) => soon(a) - soon(b));
+    const checkedAt = list.reduce((m, b) => Math.max(m, b.checkedAt || 0), 0);
+    const alerts = [];
+    if (alert && alert.text && (!alert.until || alert.until > nowMs)) alerts.push(alert.text);
+    if (rate && rate.pausedUntil > nowMs && !(alert && alert.until === rate.pausedUntil)) {
+      alerts.push(`Rulate просит подождать до ${mskTime(rate.pausedUntil)} МСК`);
+    }
+    return {
+      finished,
+      tracking,
+      stockCount: list.filter((b) => TRACKED.includes(b.status)).length,
+      progress: crawlProgress(crawl, queue),
+      checkedAt: checkedAt || null,
+      alerts,
+    };
+  }
+
+  Object.assign(api, {
+    newRecord, applyParse, applyFailure, enqueue, dequeue, pickNext, crawlProgress, incomeStale, bellModel,
+  });
+
   // ---- runtime: network ----
 
   // ---- runtime: stat view ----
