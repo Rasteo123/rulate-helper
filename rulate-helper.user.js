@@ -634,6 +634,198 @@
 
   // ---- ui ----
 
+  const GREEN = '#3fb950';
+  const GREY = '#8b949e';
+  const BELL_SVG = '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/><path d="M9.3 10.6l1.9 1.9 3.5-3.6" stroke-width="1.8"/></svg>';
+  const STYLE = [
+    '.rh-income{position:absolute;top:100%;right:0;display:flex;align-items:center;gap:4px;white-space:nowrap;font:600 11px/13px system-ui,sans-serif;margin-top:1px;z-index:2}',
+    '.rh-income-refresh{border:0;background:none;padding:0 2px;cursor:pointer;color:inherit;font:13px/13px system-ui,sans-serif;opacity:.75}',
+    '.rh-income-refresh:hover{opacity:1}',
+    '.rh-spin{display:inline-block;animation:rh-spin 1s linear infinite}',
+    '@keyframes rh-spin{to{transform:rotate(360deg)}}',
+    '.rh-bell{position:relative}',
+    '.rh-bell-btn{position:relative;width:38px;height:38px;border:0;background:none;display:flex;align-items:center;justify-content:center;cursor:pointer;padding:0}',
+    '.rh-bell-badge{position:absolute;top:3px;right:2px;min-width:15px;height:15px;padding:0 4px;border-radius:8px;background:#2ea043;color:#fff;font:600 10px/15px system-ui,sans-serif;text-align:center;box-sizing:border-box}',
+    '.rh-bell-warn{position:absolute;bottom:2px;right:2px;font:11px/11px system-ui,sans-serif}',
+    '.rh-panel{position:absolute;top:100%;right:0;width:340px;max-height:70vh;overflow:auto;z-index:1000;padding:8px 0;border-radius:8px;box-shadow:0 8px 24px rgba(0,0,0,.35);font:13px/1.35 system-ui,sans-serif;text-align:left}',
+    '.rh-panel[hidden],.rh-bell-badge[hidden],.rh-bell-warn[hidden]{display:none}',
+    '.rh-sec{padding:4px 12px;font-weight:600;opacity:.7;font-size:12px}',
+    '.rh-sec-toggle{cursor:pointer}',
+    '.rh-item{display:flex;gap:8px;align-items:flex-start;padding:6px 12px}',
+    '.rh-item-main{flex:1;min-width:0}',
+    '.rh-item a{color:inherit;text-decoration:none;font-weight:600}',
+    '.rh-item a:hover{text-decoration:underline}',
+    '.rh-sub{opacity:.65;font-size:12px}',
+    '.rh-x{border:0;background:none;color:inherit;opacity:.5;cursor:pointer;font-size:16px;line-height:16px;padding:0 2px}',
+    '.rh-x:hover{opacity:1}',
+    '.rh-empty{padding:6px 12px;opacity:.65}',
+    '.rh-alert{padding:6px 12px;color:#d29922;font-size:12px}',
+    '.rh-foot{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:8px 12px 2px;margin-top:4px;border-top:1px solid rgba(127,127,127,.25);font-size:12px}',
+    '.rh-foot button{border:1px solid rgba(127,127,127,.4);background:none;color:inherit;border-radius:4px;padding:2px 8px;cursor:pointer;font-size:12px}',
+  ].join('\n');
+
+  function injectStyle(doc) {
+    if (doc.getElementById('rh-style')) return;
+    const style = doc.createElement('style');
+    style.id = 'rh-style';
+    style.textContent = STYLE;
+    (doc.head || doc.documentElement).appendChild(style);
+  }
+
+  function make(doc, tag, cls, text) {
+    const el = doc.createElement(tag);
+    if (cls) el.className = cls;
+    if (text != null) el.textContent = text;
+    return el;
+  }
+
+  function mountIncome(doc) {
+    const balance = doc.querySelector('.main-header-balance');
+    if (!balance) return null;
+    injectStyle(doc);
+    balance.style.position = 'relative';
+    const root = make(doc, 'div', 'rh-income');
+    const value = make(doc, 'span', 'rh-income-value');
+    const refresh = make(doc, 'button', 'rh-income-refresh', '↻');
+    refresh.type = 'button';
+    refresh.title = 'Обновить доход';
+    root.append(value, refresh);
+    balance.appendChild(root);
+    return { root, value, refresh };
+  }
+
+  function renderIncome(ui, income, nowMs, busy) {
+    const has = !!income && income.value != null;
+    const stale = has && (!!income.error || income.dateKey !== mskDateKey(nowMs));
+    ui.value.textContent = has ? `(+${formatMoney(income.value)})` : (income && income.error ? '(?)' : '(…)');
+    ui.value.style.color = has && !stale && income.value > 0 ? GREEN : GREY;
+    const lines = ['Доход за сегодня по статистике Rulate, с 00:00 МСК.'];
+    if (has) lines.push(`Обновлено в ${mskTime(income.at)} МСК.`);
+    if (stale) lines.push('Устарело.');
+    if (income && income.error) lines.push(`Ошибка: ${income.error}`);
+    ui.value.title = lines.join('\n');
+    ui.refresh.classList.toggle('rh-spin', !!busy);
+  }
+
+  function mountBell(doc) {
+    const menu = doc.querySelector('.main-header-right_menu');
+    if (!menu) return null;
+    injectStyle(doc);
+    const rulateBell = Array.from(menu.children)
+      .find((el) => el.classList.contains('notifications') && el.querySelector('.main-header-notifications_dropdown-menu')) || null;
+    const root = make(doc, 'div', 'header-item header-icon-item rh-bell');
+    const btn = make(doc, 'button', 'rh-bell-btn');
+    btn.type = 'button';
+    btn.innerHTML = BELL_SVG;
+    const badge = make(doc, 'span', 'rh-bell-badge');
+    badge.hidden = true;
+    const warn = make(doc, 'span', 'rh-bell-warn', '⚠');
+    warn.hidden = true;
+    btn.append(badge, warn);
+    const panel = make(doc, 'div', 'rh-panel');
+    panel.hidden = true;
+    root.append(btn, panel);
+    if (rulateBell) rulateBell.after(root);
+    else menu.insertBefore(root, menu.querySelector('.main-header-profile'));
+    return { root, btn, badge, warn, panel, rulateBell, collapsed: true, lastSig: '' };
+  }
+
+  // Цвета берём у колокольчика Rulate: так список свой и в светлой, и в тёмной теме.
+  function paintBell(ui) {
+    const win = ui.root.ownerDocument.defaultView;
+    const style = (el) => (el && win && win.getComputedStyle ? win.getComputedStyle(el) : null);
+    const icon = style(ui.rulateBell && ui.rulateBell.querySelector('button'));
+    const menu = style(ui.rulateBell && ui.rulateBell.querySelector('.main-header-notifications_dropdown-menu'));
+    if (icon && icon.color) ui.btn.style.color = icon.color;
+    const bg = menu && menu.backgroundColor;
+    ui.panel.style.backgroundColor = bg && bg !== 'transparent' && bg !== 'rgba(0, 0, 0, 0)' ? bg : '#24292f';
+    ui.panel.style.color = menu && menu.color ? menu.color : '#e6edf3';
+  }
+
+  function renderBell(ui, model, handlers) {
+    const n = model.finished.length;
+    ui.badge.hidden = n === 0;
+    ui.badge.textContent = String(n);
+    ui.warn.hidden = model.alerts.length === 0;
+    ui.btn.title = n
+      ? `Отложка закончилась: ${n} ${pluralRu(n, 'книга', 'книги', 'книг')}`
+      : `Отложка: слежу за ${model.stockCount} ${pluralRu(model.stockCount, 'книгой', 'книгами', 'книгами')}`;
+    const sig = JSON.stringify([model, ui.collapsed]);
+    if (ui.panel.hidden || sig === ui.lastSig) return;
+    ui.lastSig = sig;
+    const doc = ui.root.ownerDocument;
+    const p = ui.panel;
+    p.textContent = '';
+    for (const text of model.alerts) p.append(make(doc, 'div', 'rh-alert', `⚠ ${text}`));
+    p.append(make(doc, 'div', 'rh-sec', 'Отложка закончилась'));
+    if (!n) p.append(make(doc, 'div', 'rh-empty', 'Пока ни одна отложка не закончилась'));
+    for (const b of model.finished) {
+      const item = make(doc, 'div', 'rh-item');
+      const main = make(doc, 'div', 'rh-item-main');
+      const link = make(doc, 'a', null, b.title || `Книга ${b.id}`);
+      link.href = `/book/${b.id}/edit/info`;
+      const sub = b.lastAt ? `последняя глава вышла ${mskDay(b.lastAt)} в ${mskTime(b.lastAt)} МСК` : 'найдена при первом обходе';
+      main.append(link, make(doc, 'div', 'rh-sub', sub));
+      const x = make(doc, 'button', 'rh-x', '×');
+      x.type = 'button';
+      x.title = 'Убрать из списка';
+      x.addEventListener('click', () => handlers.dismiss(b.id));
+      item.append(main, x);
+      p.append(item);
+    }
+    const head = make(doc, 'div', 'rh-sec rh-sec-toggle', `${ui.collapsed ? '▸' : '▾'} Ещё в отложке (${model.tracking.length})`);
+    head.addEventListener('click', () => {
+      ui.collapsed = !ui.collapsed;
+      handlers.rerender();
+    });
+    p.append(head);
+    if (!ui.collapsed) {
+      for (const b of model.tracking) {
+        const item = make(doc, 'div', 'rh-item');
+        const main = make(doc, 'div', 'rh-item-main');
+        const link = make(doc, 'a', null, b.title || `Книга ${b.id}`);
+        link.href = `/book/${b.id}`;
+        const parts = [];
+        if (b.status !== 'stock') parts.push(`⚠ ${b.note}`);
+        if (b.lastAt) parts.push(`${b.stock} ${pluralRu(b.stock, 'глава', 'главы', 'глав')}, до ${mskDay(b.lastAt)} ${mskTime(b.lastAt)} МСК`);
+        main.append(link, make(doc, 'div', 'rh-sub', parts.join(' · ')));
+        item.append(main);
+        p.append(item);
+      }
+    }
+    const foot = make(doc, 'div', 'rh-foot');
+    let status = 'Ещё не проверял';
+    if (model.progress) status = `Обход: ${model.progress.done} из ${model.progress.total}`;
+    else if (model.checkedAt) status = `Проверено ${mskDayMonth(model.checkedAt)} в ${mskTime(model.checkedAt)} МСК`;
+    const again = make(doc, 'button', null, 'Пересканировать всё');
+    again.type = 'button';
+    again.addEventListener('click', () => handlers.rescan());
+    foot.append(make(doc, 'span', null, status), again);
+    p.append(foot);
+  }
+
+  function wireBell(ui, handlers) {
+    const doc = ui.root.ownerDocument;
+    ui.btn.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      ui.panel.hidden = !ui.panel.hidden;
+      if (!ui.panel.hidden) {
+        paintBell(ui);
+        ui.lastSig = '';
+        handlers.rerender();
+      }
+    });
+    ui.panel.addEventListener('click', (ev) => ev.stopPropagation());
+    doc.addEventListener('click', () => {
+      ui.panel.hidden = true;
+    });
+    doc.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Escape') ui.panel.hidden = true;
+    });
+  }
+
+  Object.assign(api, { injectStyle, mountIncome, renderIncome, mountBell, paintBell, renderBell, wireBell });
+
   // ---- boot ----
 
   function boot() {
