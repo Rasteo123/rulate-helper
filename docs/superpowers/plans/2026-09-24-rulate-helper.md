@@ -1,5 +1,7 @@
 # Rulate Helper — план реализации
 
+> **Внимание.** Код в задачах ниже — первая версия. После ревью 24.09.2026 скрипт исправлен: блокировка статистики между вкладками, повторы возврата, защита от ложной тревоги, год у дат и мелочи. Актуальный код — в `rulate-helper.user.js` и тестах, а не здесь. Не собирайте скрипт заново по этому плану.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Цель:** Tampermonkey-скрипт для tl.rulate.ru, который показывает под балансом доход за сегодня и зажигает колокольчик, когда отложка книги закончилась и пора ставить «Завершён».
