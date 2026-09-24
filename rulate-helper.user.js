@@ -1,8 +1,12 @@
 // ==UserScript==
 // @name         Rulate Helper: доход и отложка
 // @namespace    Rasteo123/rulate-helper
-// @version      1.0.2
+// @version      1.0.3
 // @description  Доход за сегодня под балансом и колокольчик, когда отложка книги закончилась
+// @homepageURL  https://github.com/Rasteo123/rulate-helper
+// @supportURL   https://github.com/Rasteo123/rulate-helper/issues
+// @updateURL    https://raw.githubusercontent.com/Rasteo123/rulate-helper/main/rulate-helper.user.js
+// @downloadURL  https://raw.githubusercontent.com/Rasteo123/rulate-helper/main/rulate-helper.user.js
 // @match        https://tl.rulate.ru/*
 // @grant        GM_getValue
 // @grant        GM_setValue

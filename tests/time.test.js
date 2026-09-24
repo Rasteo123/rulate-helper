@@ -13,6 +13,14 @@ test('заголовок userscript: match, grants, noframes', () => {
   assert.match(src, /\/\/ @noframes/);
 });
 
+test('заголовок userscript: обновления берутся из репозитория на GitHub', () => {
+  const src = fs.readFileSync(path.join(__dirname, '..', 'rulate-helper.user.js'), 'utf8');
+  const raw = /https:\/\/raw\.githubusercontent\.com\/Rasteo123\/rulate-helper\/main\/rulate-helper\.user\.js/.source;
+  assert.match(src, new RegExp(`// @updateURL\\s+${raw}`));
+  assert.match(src, new RegExp(`// @downloadURL\\s+${raw}`));
+  assert.match(src, /\/\/ @homepageURL\s+https:\/\/github\.com\/Rasteo123\/rulate-helper\b/);
+});
+
 test('parseScheduleText: обычный вид «22 Ноя в 14ч»', () => {
   assert.deepEqual(core.parseScheduleText(' 22 Ноя в 14ч'), { day: 22, month: 10, hour: 14, minute: 0 });
 });
