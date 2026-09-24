@@ -1,6 +1,6 @@
 {
   "name": "rulate-helper",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "private": true,
   "description": "Tampermonkey-скрипт для tl.rulate.ru: доход за день и слежка за отложкой",
   "license": "MIT",

@@ -25,22 +25,24 @@ function openBell(doc) {
   return ui;
 }
 
-test('mountIncome: строка под балансом, стиль подключён один раз', () => {
+test('mountIncome: доход в строке баланса сразу за суммой, стиль подключён один раз', () => {
   const doc = headerDoc();
   const ui = core.mountIncome(doc);
   assert.equal(ui.root.parentElement.className, 'main-header-balance');
+  assert.equal(ui.root.previousElementSibling.getAttribute('href'), '/payments');
   core.mountBell(doc);
   assert.equal(doc.querySelectorAll('#rh-style').length, 1);
   assert.equal(core.mountIncome(docFrom('<html><body></body></html>')), null);
 });
 
-test('строка дохода лежит под меню профиля Rulate и не выделяется', () => {
-  // Меню профиля при наведении получает z-index: 2. Строка на том же слое
-  // перехватывала курсор, :hover слетал, и меню гасло.
+test('строка дохода стоит в ряду баланса, а не висит под шапкой, и не выделяется', () => {
+  // Раньше строка висела под балансом (position:absolute): вылезала за нижний край
+  // шапки и мешала курсору на пути к меню профиля.
   const doc = headerDoc();
   core.mountIncome(doc);
   const rule = [...doc.getElementById('rh-style').sheet.cssRules].find((r) => r.selectorText === '.rh-income');
-  assert.ok(Number(rule.style.zIndex) < 2);
+  assert.equal(rule.style.position, '');
+  assert.equal(doc.querySelector('.main-header-balance').style.position, '');
   assert.equal(rule.style.getPropertyValue('user-select'), 'none');
   assert.equal(rule.style.cursor, 'default');
 });
