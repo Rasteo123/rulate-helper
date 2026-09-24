@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Rulate Helper: доход и отложка
 // @namespace    Rasteo123/rulate-helper
-// @version      1.0.1
+// @version      1.0.2
 // @description  Доход за сегодня под балансом и колокольчик, когда отложка книги закончилась
 // @match        https://tl.rulate.ru/*
 // @grant        GM_getValue
@@ -284,14 +284,18 @@
     });
   }
 
+  // Метка crawl переживает слияние: задание обхода, слитое с заданием «новая книга»
+  // (приоритет 1), всё равно считается в прогрессе обхода.
   function enqueue(queue, items) {
     const byId = new Map(queue.map((q) => [q.id, q]));
     for (const it of items) {
       const cur = byId.get(it.id);
       const notBefore = it.notBefore || 0;
-      byId.set(it.id, cur
+      const next = cur
         ? { id: it.id, prio: Math.min(cur.prio, it.prio), notBefore: Math.max(cur.notBefore, notBefore) }
-        : { id: it.id, prio: it.prio, notBefore });
+        : { id: it.id, prio: it.prio, notBefore };
+      if ((cur && cur.crawl) || it.crawl) next.crawl = true;
+      byId.set(it.id, next);
     }
     return Array.from(byId.values());
   }
@@ -314,7 +318,7 @@
 
   function crawlProgress(crawl, queue) {
     if (!crawl || !crawl.total) return null;
-    const left = queue.filter((q) => q.prio === 2).length;
+    const left = queue.filter((q) => q.crawl).length;
     return left ? { done: crawl.total - left, total: crawl.total } : null;
   }
 
@@ -623,7 +627,7 @@
       for (const id of view.bookIds) if (!b[id]) b[id] = newRecord(id);
       return b;
     });
-    ctx.store.update('queue', [], (q) => enqueue(q, view.bookIds.map((id) => ({ id, prio: 2, notBefore: 0 }))));
+    ctx.store.update('queue', [], (q) => enqueue(q, view.bookIds.map((id) => ({ id, prio: 2, notBefore: 0, crawl: true }))));
     ctx.store.set('crawl', { total: view.bookIds.length, startedAt: ctx.now() });
   }
 

@@ -140,7 +140,7 @@ test('renderBell: прогресс обхода и предупреждения'
   const ui = openBell(headerDoc());
   const m = model({
     crawl: { total: 88, startedAt: NOW },
-    queue: [{ id: 9, prio: 2, notBefore: 0 }, { id: 10, prio: 2, notBefore: 0 }],
+    queue: [{ id: 9, prio: 2, notBefore: 0, crawl: true }, { id: 10, prio: 1, notBefore: 0, crawl: true }],
     alert: { text: 'Rulate: Вы забанены', until: NOW + core.DAY },
     rate: { times: [], pausedUntil: NOW + core.DAY },
   });

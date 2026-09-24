@@ -119,11 +119,19 @@ test('pickNext: действия пользователя, затем прове
   assert.equal(core.pickNext([], {}, NOW), null);
 });
 
-test('crawlProgress считает оставшиеся задания обхода', () => {
-  const q = [{ id: 1, prio: 2, notBefore: 0 }, { id: 2, prio: 1, notBefore: 0 }];
-  assert.deepEqual(core.crawlProgress({ total: 3, startedAt: NOW }, q), { done: 2, total: 3 });
+test('crawlProgress считает оставшиеся задания обхода по метке, а не по приоритету', () => {
+  const q = [{ id: 1, prio: 2, notBefore: 0, crawl: true }, { id: 2, prio: 1, notBefore: 0, crawl: true }, { id: 3, prio: 1, notBefore: 0 }];
+  assert.deepEqual(core.crawlProgress({ total: 4, startedAt: NOW }, q), { done: 2, total: 4 });
   assert.equal(core.crawlProgress({ total: 3, startedAt: NOW }, []), null);
   assert.equal(core.crawlProgress(null, q), null);
+});
+
+test('enqueue: метка обхода переживает слияние с заданием «новая книга» и действием пользователя', () => {
+  let q = core.enqueue([], [{ id: 1, prio: 1 }]);
+  q = core.enqueue(q, [{ id: 1, prio: 2, crawl: true }]);
+  assert.deepEqual(q, [{ id: 1, prio: 1, notBefore: 0, crawl: true }]);
+  q = core.enqueue(q, [{ id: 1, prio: 0, notBefore: NOW }]);
+  assert.deepEqual(q, [{ id: 1, prio: 0, notBefore: NOW, crawl: true }]);
 });
 
 test('incomeStale: нет числа, другой день по Москве, старше 15 минут', () => {
@@ -146,7 +154,7 @@ test('bellModel: списки, порядок, счётчики и предуп�
     7: rec({ id: 7, status: 'done' }),
     8: rec({ id: 8, status: 'dismissed' }),
   };
-  const m = core.bellModel(books, { total: 10, startedAt: 0 }, [{ id: 9, prio: 2, notBefore: 0 }], { text: 'Беда', until: NOW + MINUTE }, { times: [], pausedUntil: NOW + HOUR }, NOW);
+  const m = core.bellModel(books, { total: 10, startedAt: 0 }, [{ id: 9, prio: 2, notBefore: 0, crawl: true }], { text: 'Беда', until: NOW + MINUTE }, { times: [], pausedUntil: NOW + HOUR }, NOW);
   assert.deepEqual(m.finished.map((b) => b.id), [3, 1, 2]);
   assert.deepEqual(m.tracking.map((b) => b.id), [5, 4, 6]);
   assert.equal(m.stockCount, 2);

@@ -99,6 +99,22 @@ test('runOnce: первый запуск — доход, список книг, 
   assert.deepEqual([books[231602].status, books[246540].status, books[246661].status], ['done', 'stock', 'finished']);
 });
 
+test('обход: прогресс растёт с каждой книгой, даже если она попала в очередь раньше из «Сегодня»', async () => {
+  const server = H.statServer({ state: { period: 1 } });
+  const pages = { 231602: fixture('book-done.html'), 246540: fixture('book-stock.html'), 246661: H.activeNoStockHtml() };
+  const { ctx } = H.fakeCtx({ routes: bookRoutes(server, pages) });
+  const progress = () => core.crawlProgress(ctx.store.get('crawl', null), ctx.store.get('queue', []));
+  assert.equal(await core.runOnce(ctx), 'income'); // все три книги пришли из «Сегодня» с приоритетом 1
+  assert.equal(await core.runOnce(ctx), 'rescan'); // обход тех же книг
+  assert.deepEqual(progress(), { done: 0, total: 3 });
+  assert.equal(await core.runOnce(ctx), 'book');
+  assert.deepEqual(progress(), { done: 1, total: 3 });
+  assert.equal(await core.runOnce(ctx), 'book');
+  assert.deepEqual(progress(), { done: 2, total: 3 });
+  assert.equal(await core.runOnce(ctx), 'book');
+  assert.equal(progress(), null);
+});
+
 test('runOnce: через минуту после последней главы находит закончившуюся отложку', async () => {
   const { ctx } = H.fakeCtx({ routes: bookRoutes(H.statServer({ state: { period: 1 } }), { 246540: H.activeNoStockHtml() }) });
   ctx.store.set('income', { value: 1, dateKey: '2026-09-24', at: NOW, error: null, failedAt: 0 });
