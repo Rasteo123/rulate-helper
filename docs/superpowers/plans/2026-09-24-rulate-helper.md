@@ -235,10 +235,10 @@ test('mskDateKey, mskTime, mskDay, mskDayMonth считают по Москве'
 });
 
 test('formatMoney: пробел между тысячами и две цифры после точки', () => {
-  assert.equal(core.formatMoney(10833.64), '10 833.64');
+  assert.equal(core.formatMoney(10833.64), '10\u00a0833.64');
   assert.equal(core.formatMoney(0), '0.00');
   assert.equal(core.formatMoney(312.40), '312.40');
-  assert.equal(core.formatMoney(1234567.5), '1 234 567.50');
+  assert.equal(core.formatMoney(1234567.5), '1\u00a0234\u00a0567.50');
 });
 
 test('pluralRu', () => {
@@ -296,7 +296,7 @@ Expected: FAIL, `TypeError: core.parseScheduleText is not a function`. Тест 
   }
 
   function parseScheduleText(text) {
-    const m = SCHEDULE_RE.exec(String(text == null ? '' : text).replace(/ /g, ' '));
+    const m = SCHEDULE_RE.exec(String(text == null ? '' : text).replace(/\u00a0/g, ' '));
     if (!m) return null;
     const month = MONTHS[m[2].slice(0, 3).toLowerCase()];
     const day = Number(m[1]);
@@ -331,7 +331,7 @@ Expected: FAIL, `TypeError: core.parseScheduleText is not a function`. Тест 
 
   function formatMoney(value) {
     const [int, frac] = Math.abs(value).toFixed(2).split('.');
-    return (value < 0 ? '-' : '') + int.replace(/\B(?=(\d{3})+(?!\d))/g, ' ') + '.' + frac;
+    return (value < 0 ? '-' : '') + int.replace(/\B(?=(\d{3})+(?!\d))/g, '\u00a0') + '.' + frac;
   }
 
   function pluralRu(n, one, few, many) {
@@ -653,7 +653,7 @@ Expected: FAIL, `TypeError: core.parseUid is not a function`.
       const col = heads.indexOf('Доход');
       const total = Array.from(table.querySelectorAll('tr')).find((tr) => tr.cells[0] && clean(tr.cells[0].textContent) === 'Всего');
       if (col >= 0 && total && total.cells[col]) {
-        const value = parseFloat(total.cells[col].textContent.replace(/[\s ]/g, '').replace(',', '.'));
+        const value = parseFloat(total.cells[col].textContent.replace(/[\s\u00a0]/g, '').replace(',', '.'));
         if (Number.isFinite(value)) income = value;
       }
     }
@@ -1894,7 +1894,7 @@ test('mountIncome: строка под балансом, стиль подклю
 test('renderIncome: свежий доход зелёный, с пробелом в тысячах', () => {
   const ui = core.mountIncome(headerDoc());
   core.renderIncome(ui, { value: 1328.12, dateKey: '2026-09-24', at: NOW, error: null }, NOW, false);
-  assert.equal(ui.value.textContent, '(+1 328.12)');
+  assert.equal(ui.value.textContent, '(+1\u00a0328.12)');
   assert.match(ui.value.style.color, GREEN);
   assert.equal(ui.value.title, 'Доход за сегодня по статистике Rulate, с 00:00 МСК.\nОбновлено в 12:00 МСК.');
   assert.equal(ui.refresh.classList.contains('rh-spin'), false);

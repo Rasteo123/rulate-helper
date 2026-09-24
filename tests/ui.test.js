@@ -37,7 +37,7 @@ test('mountIncome: строка под балансом, стиль подклю
 test('renderIncome: свежий доход зелёный, с пробелом в тысячах', () => {
   const ui = core.mountIncome(headerDoc());
   core.renderIncome(ui, { value: 1328.12, dateKey: '2026-09-24', at: NOW, error: null }, NOW, false);
-  assert.equal(ui.value.textContent, '(+1 328.12)');
+  assert.equal(ui.value.textContent, '(+1\u00a0328.12)');
   assert.match(ui.value.style.color, GREEN);
   assert.equal(ui.value.title, 'Доход за сегодня по статистике Rulate, с 00:00 МСК.\nОбновлено в 12:00 МСК.');
   assert.equal(ui.refresh.classList.contains('rh-spin'), false);

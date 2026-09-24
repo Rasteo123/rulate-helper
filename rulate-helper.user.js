@@ -59,7 +59,7 @@
   }
 
   function parseScheduleText(text) {
-    const m = SCHEDULE_RE.exec(String(text == null ? '' : text).replace(/ /g, ' '));
+    const m = SCHEDULE_RE.exec(String(text == null ? '' : text).replace(/\u00a0/g, ' '));
     if (!m) return null;
     const month = MONTHS[m[2].slice(0, 3).toLowerCase()];
     const day = Number(m[1]);
@@ -94,7 +94,7 @@
 
   function formatMoney(value) {
     const [int, frac] = Math.abs(value).toFixed(2).split('.');
-    return (value < 0 ? '-' : '') + int.replace(/\B(?=(\d{3})+(?!\d))/g, ' ') + '.' + frac;
+    return (value < 0 ? '-' : '') + int.replace(/\B(?=(\d{3})+(?!\d))/g, '\u00a0') + '.' + frac;
   }
 
   function pluralRu(n, one, few, many) {
@@ -188,7 +188,7 @@
       const col = heads.indexOf('Доход');
       const total = Array.from(table.querySelectorAll('tr')).find((tr) => tr.cells[0] && clean(tr.cells[0].textContent) === 'Всего');
       if (col >= 0 && total && total.cells[col]) {
-        const value = parseFloat(total.cells[col].textContent.replace(/[\s ]/g, '').replace(',', '.'));
+        const value = parseFloat(total.cells[col].textContent.replace(/[\s\u00a0]/g, '').replace(',', '.'));
         if (Number.isFinite(value)) income = value;
       }
     }

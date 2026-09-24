@@ -72,10 +72,10 @@ test('mskDateKey, mskTime, mskDay, mskDayMonth считают по Москве'
 });
 
 test('formatMoney: пробел между тысячами и две цифры после точки', () => {
-  assert.equal(core.formatMoney(10833.64), '10 833.64');
+  assert.equal(core.formatMoney(10833.64), '10\u00a0833.64');
   assert.equal(core.formatMoney(0), '0.00');
   assert.equal(core.formatMoney(312.40), '312.40');
-  assert.equal(core.formatMoney(1234567.5), '1 234 567.50');
+  assert.equal(core.formatMoney(1234567.5), '1\u00a0234\u00a0567.50');
 });
 
 test('pluralRu', () => {
