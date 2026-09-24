@@ -63,6 +63,20 @@ test('renderIncome: ошибка без числа — «(?)» и причина
   assert.equal(ui.value.textContent, '(…)');
 });
 
+test('renderIncome: отрицательный доход — со знаком минус и серый', () => {
+  const ui = core.mountIncome(headerDoc());
+  core.renderIncome(ui, { value: -5, dateKey: '2026-09-24', at: NOW, error: null }, NOW, false);
+  assert.equal(ui.value.textContent, '(−5.00)');
+  assert.match(ui.value.style.color, GREY);
+});
+
+test('mountBell: шапка другой формы — колокольчик просто добавляется в конец, без исключения', () => {
+  const doc = docFrom('<html><head></head><body><div class="main-header-right_menu"><div class="wrap"><div class="main-header-profile"></div></div></div></body></html>');
+  const ui = core.mountBell(doc);
+  assert.equal(ui.root.parentElement.className, 'main-header-right_menu');
+  assert.equal(ui.root.parentElement.lastElementChild, ui.root);
+});
+
 test('mountBell: сразу после колокольчика Rulate и перед аватаркой', () => {
   const ui = core.mountBell(headerDoc());
   assert.ok(ui.root.previousElementSibling.querySelector('.main-header-notifications_dropdown-menu'));
@@ -70,6 +84,8 @@ test('mountBell: сразу после колокольчика Rulate и пер
   assert.equal(ui.root.className, 'header-item header-icon-item rh-bell');
   assert.equal(ui.badge.hidden, true);
   assert.equal(ui.panel.hidden, true);
+  assert.equal(ui.btn.getAttribute('aria-label'), 'Отложка');
+  assert.equal(ui.btn.getAttribute('aria-expanded'), 'false');
 });
 
 test('renderBell: счётчик, подсказка, список со ссылками на настройки', () => {
@@ -98,6 +114,7 @@ test('renderBell: крестик — dismiss; «Ещё в отложке» ра�
   assert.deepEqual(calls, [['dismiss', 1]]);
   const head = ui.panel.querySelector('.rh-sec-toggle');
   assert.equal(head.textContent, '▸ Ещё в отложке (2)');
+  assert.deepEqual([head.tagName, head.type], ['BUTTON', 'button']);
   head.dispatchEvent(new win.Event('click'));
   assert.equal(ui.panel.querySelector('.rh-sec-toggle').textContent, '▾ Ещё в отложке (2)');
   const subs = [...ui.panel.querySelectorAll('.rh-item .rh-sub')].map((s) => s.textContent);
@@ -120,6 +137,7 @@ test('renderBell: прогресс обхода и предупреждения'
   assert.equal(ui.warn.hidden, false);
   assert.equal(ui.panel.querySelector('.rh-foot span').textContent, 'Обход: 86 из 88');
   assert.deepEqual([...ui.panel.querySelectorAll('.rh-alert')].map((a) => a.textContent), ['⚠ Rulate: Вы забанены']);
+  assert.equal(ui.panel.querySelector('.rh-foot').previousElementSibling.className, 'rh-alert');
 });
 
 test('renderBell: пусто — «слежу за N книгами», без счётчика, «Проверено …»', () => {
@@ -156,10 +174,12 @@ test('wireBell: клик открывает и красит, Esc и клик м�
   core.wireBell(ui, { dismiss() {}, rescan() {}, rerender: () => { renders += 1; } });
   ui.btn.dispatchEvent(new win.MouseEvent('click', { bubbles: true }));
   assert.equal(ui.panel.hidden, false);
+  assert.equal(ui.btn.getAttribute('aria-expanded'), 'true');
   assert.equal(renders, 1);
   assert.ok(ui.panel.style.backgroundColor);
   doc.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'Escape' }));
   assert.equal(ui.panel.hidden, true);
+  assert.equal(ui.btn.getAttribute('aria-expanded'), 'false');
   ui.btn.dispatchEvent(new win.MouseEvent('click', { bubbles: true }));
   doc.body.dispatchEvent(new win.MouseEvent('click', { bubbles: true }));
   assert.equal(ui.panel.hidden, true);

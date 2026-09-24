@@ -36,6 +36,22 @@ test('readBook: нет сети — повтор через 5 минут, ста
   assert.equal(b.checkAt, NOW + 5 * MINUTE);
 });
 
+test('readBook: оборванный ответ — как нет сети, повтор через 5 минут', async () => {
+  const { ctx } = H.fakeCtx({ routes: async () => ({ textError: true }) });
+  ctx.store.set('queue', [{ id: 7, prio: 2, notBefore: 0 }]);
+  await core.readBook(ctx, 7);
+  assert.equal(ctx.store.get('queue', [])[0].notBefore, NOW + 5 * MINUTE);
+  assert.equal(ctx.store.get('books', {})[7], undefined);
+});
+
+test('readBook: отложенное перечитывание после сохранения формы не теряется', async () => {
+  const { ctx } = H.fakeCtx({ routes: bookRoutes(H.statServer(), { 246540: fixture('book-stock.html') }) });
+  ctx.store.set('queue', [{ id: 246540, prio: 0, notBefore: NOW + 10000 }]);
+  ctx.store.set('books', { 246540: Object.assign(core.newRecord(246540), { status: 'stock', checkAt: NOW - 1 }) });
+  await core.readBook(ctx, 246540);
+  assert.deepEqual(ctx.store.get('queue', []), [{ id: 246540, prio: 0, notBefore: NOW + 10000 }]);
+});
+
 test('readBook: 404 — сбой разбора с понятной причиной', async () => {
   const { ctx } = H.fakeCtx({ routes: async () => ({ status: 404, body: '' }) });
   await core.readBook(ctx, 8);

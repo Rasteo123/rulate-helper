@@ -256,13 +256,14 @@
     if (TRACKED.includes(rec.status) && rec.lastAt > nowMs && !rec.confirm) {
       return Object.assign(r, { status: rec.status, stock: rec.stock, confirm: true, checkAt: nowMs + 10 * MINUTE, note: 'отложка пропала раньше срока — перепроверяю' });
     }
-    r.checkAt = 0;
     if (parsed.chapters > 0 && parsed.state === STATE_ACTIVE) {
       r.status = rec.status === 'dismissed' ? 'dismissed' : 'finished';
       if (r.lastAt > nowMs) r.lastAt = nowMs;
     } else {
       r.status = 'done';
     }
+    // Закончившуюся книгу перечитываем раз в сутки: вдруг «Завершён» поставили не через форму.
+    r.checkAt = r.status === 'finished' ? nowMs + DAY : 0;
     return r;
   }
 
@@ -272,7 +273,8 @@
       fails,
       note: reason,
       checkedAt: nowMs,
-      checkAt: nowMs + 30 * MINUTE,
+      // 30 минут, дальше вдвое дольше, но не реже раза в сутки: сломанная вёрстка не должна долбить сайт.
+      checkAt: nowMs + Math.min(DAY, 30 * MINUTE * 2 ** (fails - 1)),
       status: fails >= 3 ? 'error' : rec.status,
     });
   }
@@ -289,8 +291,9 @@
     return Array.from(byId.values());
   }
 
-  function dequeue(queue, id) {
-    return queue.filter((q) => q.id !== id);
+  // Снять книгу с очереди. С nowMs — только наступившие задания, будущие остаются.
+  function dequeue(queue, id, nowMs) {
+    return queue.filter((q) => q.id !== id || (nowMs != null && q.notBefore > nowMs));
   }
 
   function pickNext(queue, books, nowMs) {
@@ -329,6 +332,8 @@
       const day = mskDateKey(rate.pausedUntil) === mskDateKey(nowMs) ? '' : `${mskDay(rate.pausedUntil, nowMs)} `;
       alerts.push(`Rulate просит подождать до ${day}${mskTime(rate.pausedUntil)} МСК`);
     }
+    const broken = list.filter((b) => b.status === 'error').length;
+    if (broken >= 3) alerts.push(`Не разбираю страницы ${broken} ${pluralRu(broken, 'книги', 'книг', 'книг')} — возможно, Rulate поменял вёрстку`);
     return {
       finished,
       tracking,
@@ -431,14 +436,15 @@
     // Пока вкладка ждала темпа, место ведущей могла забрать другая.
     if (ctx.isLeader && !ctx.isLeader()) throw new RulateError('lost', 'эта вкладка больше не ведущая');
     let res;
+    let text;
     try {
       res = await ctx.fetch(url, fields
         ? { method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams(fields).toString() }
         : { credentials: 'include' });
+      text = await res.text();
     } catch (e) {
       throw new RulateError('net', 'нет связи с Rulate');
     }
-    const text = await res.text();
     const verdict = classifyResponse(res.status, text, res.headers.get('Retry-After'), ctx.now());
     if (verdict.kind === 'ban' || verdict.kind === 'rate') {
       const until = verdict.kind === 'ban' ? ctx.now() + DAY : verdict.until;
@@ -607,12 +613,14 @@
 
   // ---- runtime: books & loop ----
 
+  // Из очереди снимается только то, что уже наступило: перечитывание после
+  // сохранения формы (notBefore в будущем) должно дождаться своего часа.
   function saveBook(ctx, id, fn) {
     ctx.store.update('books', {}, (b) => {
       b[id] = fn(b[id] || newRecord(id));
       return b;
     });
-    ctx.store.update('queue', [], (q) => dequeue(q, id));
+    ctx.store.update('queue', [], (q) => dequeue(q, id, ctx.now()));
   }
 
   async function readBook(ctx, id) {
@@ -715,7 +723,7 @@
     '.rh-panel{position:absolute;top:100%;right:0;width:360px;max-height:70vh;overflow:auto;z-index:1000;padding:8px 0;border-radius:8px;box-shadow:0 8px 24px rgba(0,0,0,.35);font:13px/1.35 system-ui,sans-serif;text-align:left}',
     '.rh-panel[hidden],.rh-bell-badge[hidden],.rh-bell-warn[hidden]{display:none}',
     '.rh-sec{padding:4px 12px;font-weight:600;opacity:.7;font-size:12px}',
-    '.rh-sec-toggle{cursor:pointer}',
+    '.rh-sec-toggle{cursor:pointer;display:block;width:100%;border:0;background:none;color:inherit;text-align:left;font-family:inherit}',
     '.rh-item{display:flex;gap:8px;align-items:flex-start;padding:6px 12px}',
     '.rh-item-main{flex:1;min-width:0}',
     '.rh-item a{color:inherit;text-decoration:none;font-weight:600}',
@@ -762,7 +770,8 @@
   function renderIncome(ui, income, nowMs, busy) {
     const has = !!income && income.value != null;
     const stale = has && (!!income.error || income.dateKey !== mskDateKey(nowMs));
-    ui.value.textContent = has ? `(+${formatMoney(income.value)})` : (income && income.error ? '(?)' : '(…)');
+    const sign = has && income.value < 0 ? '−' : '+';
+    ui.value.textContent = has ? `(${sign}${formatMoney(Math.abs(income.value))})` : (income && income.error ? '(?)' : '(…)');
     ui.value.style.color = has && !stale && income.value > 0 ? GREEN : GREY;
     const lines = ['Доход за сегодня по статистике Rulate, с 00:00 МСК.'];
     if (has) lines.push(`Обновлено в ${mskTime(income.at)} МСК.`);
@@ -782,6 +791,8 @@
     const btn = make(doc, 'button', 'rh-bell-btn');
     btn.type = 'button';
     btn.innerHTML = BELL_SVG;
+    btn.setAttribute('aria-label', 'Отложка');
+    btn.setAttribute('aria-expanded', 'false');
     const badge = make(doc, 'span', 'rh-bell-badge');
     badge.hidden = true;
     const warn = make(doc, 'span', 'rh-bell-warn', '⚠');
@@ -790,8 +801,10 @@
     const panel = make(doc, 'div', 'rh-panel');
     panel.hidden = true;
     root.append(btn, panel);
+    const profile = Array.from(menu.children).find((el) => el.classList.contains('main-header-profile'));
     if (rulateBell) rulateBell.after(root);
-    else menu.insertBefore(root, menu.querySelector('.main-header-profile'));
+    else if (profile) menu.insertBefore(root, profile);
+    else menu.appendChild(root);
     return { root, btn, badge, warn, panel, rulateBell, collapsed: true, lastSig: '' };
   }
 
@@ -821,7 +834,6 @@
     const doc = ui.root.ownerDocument;
     const p = ui.panel;
     p.textContent = '';
-    for (const text of model.alerts) p.append(make(doc, 'div', 'rh-alert', `⚠ ${text}`));
     p.append(make(doc, 'div', 'rh-sec', 'Отложка закончилась'));
     if (!n) p.append(make(doc, 'div', 'rh-empty', 'Пока ни одна отложка не закончилась'));
     for (const b of model.finished) {
@@ -838,7 +850,9 @@
       item.append(main, x);
       p.append(item);
     }
-    const head = make(doc, 'div', 'rh-sec rh-sec-toggle', `${ui.collapsed ? '▸' : '▾'} Ещё в отложке (${model.tracking.length})`);
+    const head = make(doc, 'button', 'rh-sec rh-sec-toggle', `${ui.collapsed ? '▸' : '▾'} Ещё в отложке (${model.tracking.length})`);
+    head.type = 'button';
+    head.setAttribute('aria-expanded', String(!ui.collapsed));
     head.addEventListener('click', () => {
       ui.collapsed = !ui.collapsed;
       handlers.rerender();
@@ -858,6 +872,7 @@
         p.append(item);
       }
     }
+    for (const text of model.alerts) p.append(make(doc, 'div', 'rh-alert', `⚠ ${text}`));
     const foot = make(doc, 'div', 'rh-foot');
     let status = 'Ещё не проверял';
     if (model.progress) status = `Обход: ${model.progress.done} из ${model.progress.total}`;
@@ -871,9 +886,13 @@
 
   function wireBell(ui, handlers) {
     const doc = ui.root.ownerDocument;
+    const show = (open) => {
+      ui.panel.hidden = !open;
+      ui.btn.setAttribute('aria-expanded', String(open));
+    };
     ui.btn.addEventListener('click', (ev) => {
       ev.stopPropagation();
-      ui.panel.hidden = !ui.panel.hidden;
+      show(ui.panel.hidden);
       if (!ui.panel.hidden) {
         paintBell(ui);
         ui.lastSig = '';
@@ -881,11 +900,9 @@
       }
     });
     ui.panel.addEventListener('click', (ev) => ev.stopPropagation());
-    doc.addEventListener('click', () => {
-      ui.panel.hidden = true;
-    });
+    doc.addEventListener('click', () => show(false));
     doc.addEventListener('keydown', (ev) => {
-      if (ev.key === 'Escape') ui.panel.hidden = true;
+      if (ev.key === 'Escape') show(false);
     });
   }
 
@@ -988,8 +1005,17 @@
     if (book) onBookPage(ctx, Number(book[1]));
     hookForms(ctx, path);
 
-    const incomeUi = mountIncome(doc);
-    const bellUi = mountBell(doc);
+    // Если Rulate переделает шапку, без значков, но слежка продолжится.
+    const safely = (fn) => {
+      try {
+        return fn(doc);
+      } catch (e) {
+        console.warn('[Rulate Helper]', e);
+        return null;
+      }
+    };
+    const incomeUi = safely(mountIncome);
+    const bellUi = safely(mountBell);
     let busySince = 0;
     const handlers = {
       dismiss: (id) => ctx.store.update('books', {}, (b) => {

@@ -39,7 +39,7 @@ test('applyParse: часиков нет, «В работе» — finished, пр�
   assert.equal(r.status, 'finished');
   assert.equal(r.lastAt, NOW - MINUTE);
   assert.equal(r.stock, 0);
-  assert.equal(r.checkAt, 0);
+  assert.equal(r.checkAt, NOW + DAY);
 });
 
 test('applyParse: скрытая крестиком остаётся скрытой, пока нет новой отложки', () => {
@@ -80,6 +80,21 @@ test('applyFailure: два сбоя не меняют статус, третий
   assert.equal(r.status, 'error');
   r = core.applyParse(r, parsedStock(NOW + DAY), NOW);
   assert.deepEqual([r.status, r.fails, r.note], ['stock', 0, '']);
+});
+
+test('applyFailure: пауза перед повтором растёт вдвое и не больше суток', () => {
+  let r = rec({ id: 1, status: 'error' });
+  const waits = [];
+  for (let i = 0; i < 8; i++) {
+    r = core.applyFailure(r, 'сбой', NOW);
+    waits.push((r.checkAt - NOW) / MINUTE);
+  }
+  assert.deepEqual(waits, [30, 60, 120, 240, 480, 960, 1440, 1440]);
+});
+
+test('bellModel: три книги с ошибкой — общее предупреждение про вёрстку', () => {
+  const books = { 1: rec({ id: 1, status: 'error' }), 2: rec({ id: 2, status: 'error' }), 3: rec({ id: 3, status: 'error' }) };
+  assert.deepEqual(core.bellModel(books, null, [], null, null, NOW).alerts, ['Не разбираю страницы 3 книг — возможно, Rulate поменял вёрстку']);
 });
 
 test('enqueue: без повторов, приоритет наименьший, notBefore наибольший', () => {

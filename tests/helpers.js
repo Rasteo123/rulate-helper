@@ -63,7 +63,10 @@ H.fakeCtx = ({ routes, uid = 4745, now = H.NOW, gm: sharedGm, lock, isLeader } =
         status: r.status || 200,
         url,
         headers: { get: (name) => (r.headers && r.headers[name]) || null },
-        text: async () => r.body || '',
+        text: async () => {
+          if (r.textError) throw new TypeError('body stream error');
+          return r.body || '';
+        },
       };
     },
   };
