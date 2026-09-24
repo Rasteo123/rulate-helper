@@ -828,9 +828,136 @@
 
   // ---- boot ----
 
-  function boot() {
-    // Настоящий запуск появится в задаче 8.
+  function onBookPage(ctx, id) {
+    const parsed = parseBookPage(ctx.doc, ctx.now());
+    if (!parsed.ok) return false;
+    const known = ctx.store.get('books', {})[id];
+    if (!known && parsed.ownerUid !== ctx.uid) return false;
+    saveBook(ctx, id, (rec) => applyParse(rec, parsed, ctx.now()));
+    return true;
   }
+
+  function onFormSend(form, cb) {
+    form.addEventListener('submit', cb, true);
+    for (const b of form.querySelectorAll('button[type="submit"], input[type="submit"], button:not([type])')) {
+      b.addEventListener('click', cb, true);
+    }
+  }
+
+  function hookForms(ctx, path) {
+    const later = () => ctx.now() + 10 * 1000;
+    const edit = /^\/book\/(\d+)\/edit\/info\/?$/.exec(path);
+    if (edit) {
+      const id = Number(edit[1]);
+      const form = ctx.doc.querySelector('form#form-edit');
+      if (form) onFormSend(form, () => ctx.store.update('queue', [], (q) => enqueue(q, [{ id, prio: 0, notBefore: later() }])));
+      return;
+    }
+    const mass = /^\/users\/(\d+)\/book_settings\/?$/.exec(path);
+    if (!mass || Number(mass[1]) !== ctx.uid) return;
+    const field = ctx.doc.querySelector('[name="BookSettingsTemplate[open_count]"]');
+    if (!field || !field.form) return;
+    onFormSend(field.form, () => {
+      const ids = Object.values(ctx.store.get('books', {})).filter((b) => TRACKED.includes(b.status)).map((b) => b.id);
+      ctx.store.update('queue', [], (q) => enqueue(q, ids.map((id) => ({ id, prio: 0, notBefore: later() }))));
+    });
+  }
+
+  function startLeaderLoop(ctx, me) {
+    const isLeader = () => {
+      const lock = ctx.store.get('lock', null);
+      return !!lock && lock.tabId === me.tabId;
+    };
+    const beat = () => {
+      me.visible = ctx.doc.visibilityState === 'visible';
+      const lock = nextLock(ctx.store.get('lock', null), me, ctx.now());
+      if (lock.tabId === me.tabId) ctx.store.set('lock', lock);
+    };
+    beat();
+    setInterval(beat, 10 * 1000);
+    ctx.doc.addEventListener('visibilitychange', beat);
+    ctx.win.addEventListener('pagehide', () => {
+      if (isLeader()) ctx.store.set('lock', null);
+    });
+    (async () => {
+      for (;;) {
+        let result = 'idle';
+        if (isLeader()) {
+          try {
+            result = await runOnce(ctx);
+          } catch (e) {
+            if (!(e && (e.kind === 'rate' || e.kind === 'ban'))) console.warn('[Rulate Helper]', e);
+          }
+        }
+        await ctx.sleep(result === 'idle' || result === 'paused' ? 5000 : 1000);
+      }
+    })();
+  }
+
+  function boot() {
+    const doc = document;
+    const uid = parseUid(doc);
+    if (!uid) return;
+    const gm = { getValue: GM_getValue, setValue: GM_setValue, addValueChangeListener: GM_addValueChangeListener };
+    const ctx = {
+      uid,
+      doc,
+      win: window,
+      store: createStore(gm, uid),
+      now: () => Date.now(),
+      sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+      fetch: (url, opts) => fetch(url, opts),
+      parse: (html) => new DOMParser().parseFromString(html, 'text/html'),
+    };
+    const path = location.pathname;
+    const book = /^\/book\/(\d+)\/?$/.exec(path);
+    if (book) onBookPage(ctx, Number(book[1]));
+    hookForms(ctx, path);
+
+    const incomeUi = mountIncome(doc);
+    const bellUi = mountBell(doc);
+    let busySince = 0;
+    const handlers = {
+      dismiss: (id) => ctx.store.update('books', {}, (b) => {
+        if (b[id]) b[id] = Object.assign({}, b[id], { status: 'dismissed' });
+        return b;
+      }),
+      rescan: () => ctx.store.update('tasks', {}, (t) => Object.assign({}, t, { rescan: ctx.now() })),
+      rerender: () => renderAll(),
+    };
+    function renderAll() {
+      const now = ctx.now();
+      const income = ctx.store.get('income', null);
+      if (busySince && (now - busySince > MINUTE || (income && (income.at >= busySince || income.failedAt >= busySince)))) busySince = 0;
+      if (incomeUi) renderIncome(incomeUi, income, now, busySince > 0);
+      if (bellUi) {
+        paintBell(bellUi);
+        const model = bellModel(ctx.store.get('books', {}), ctx.store.get('crawl', null), ctx.store.get('queue', []),
+          ctx.store.get('alert', null), ctx.store.get('rate', NO_RATE), now);
+        renderBell(bellUi, model, handlers);
+      }
+    }
+    if (incomeUi) {
+      incomeUi.refresh.addEventListener('click', (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        busySince = ctx.now();
+        ctx.store.update('tasks', {}, (t) => Object.assign({}, t, { refreshIncome: ctx.now() }));
+        renderAll();
+      });
+    }
+    if (bellUi) wireBell(bellUi, handlers);
+    for (const id of ['header-theme-toggle', 'theme-toggle-menu']) {
+      const el = doc.getElementById(id);
+      if (el) el.addEventListener('click', () => setTimeout(renderAll, 300));
+    }
+    for (const name of ['income', 'books', 'queue', 'crawl', 'alert']) ctx.store.onChange(name, renderAll);
+    renderAll();
+    setInterval(renderAll, 30 * 1000);
+    startLeaderLoop(ctx, { tabId: Math.random().toString(36).slice(2) + Date.now().toString(36), visible: doc.visibilityState === 'visible' });
+  }
+
+  Object.assign(api, { onBookPage, onFormSend, hookForms });
 
   // ---- exports ----
 
