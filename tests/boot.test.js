@@ -64,3 +64,33 @@ test('hookForms: массовые настройки чужого аккаунт
   submit(ctx.doc);
   assert.deepEqual(ctx.store.get('queue', []), []);
 });
+
+test('hookForms: обновлённая массовая форма перечитывает отложку по применению и откату', () => {
+  const { ctx } = H.fakeCtx({ routes: quiet });
+  ctx.doc = docFrom(`<form><input name="BookSettingsTemplate[open_count]"></form>
+    <div class="book-settings-apply-actions"><button type="button" data-role="apply">Применить</button></div>
+    <div class="book-settings-rollback-confirm"><button type="button" data-role="rollback-yes">Откатить</button></div>`);
+  ctx.store.set('books', { 1: Object.assign(core.newRecord(1), { status: 'stock' }) });
+  core.hookForms(ctx, '/users/4745/book_settings');
+  submit(ctx.doc);
+  assert.deepEqual(ctx.store.get('queue', []), []);
+  for (const button of ctx.doc.querySelectorAll('button')) {
+    button.click();
+    assert.deepEqual(ctx.store.get('queue', []), [{ id: 1, prio: 0, notBefore: NOW + 10000 }]);
+    ctx.store.set('queue', []);
+  }
+});
+
+test('hookForms: переход из колокольчика раскрывает вкладку с лимитом', () => {
+  const { ctx } = H.fakeCtx({ routes: quiet });
+  const path = '/book/246540/edit/info';
+  ctx.doc = docFrom(`<button id="team-tab">Команда и выпуск глав</button><form id="form-edit" action="${path}">
+    <input name="Book[unsub_limit]" value="-1">
+  </form>`);
+  ctx.win = { location: { hash: '#rh-unsub' } };
+  let opened = false;
+  ctx.doc.querySelector('#team-tab').addEventListener('click', () => { opened = true; });
+  core.hookForms(ctx, path);
+  assert.equal(opened, true);
+  assert.equal(ctx.store.get('books', {})[246540].unsubLimit, -1);
+});

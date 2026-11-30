@@ -25,6 +25,89 @@ test('readBook: страница обновляет запись и снимае
   assert.deepEqual(ctx.store.get('queue', []), []);
 });
 
+test('runOnce: берёт лимит из свойств, обновляет его отдельно от отложки и сохраняет при сбое', async () => {
+  const id = 246540;
+  const publicPath = `/book/${id}`;
+  const editPath = `${publicPath}/edit/info`;
+  const html = fixture('book-done.html').replace('<h1>', `<a href="${publicPath}/edit">Свойства книги</a><h1>`);
+  let limit = '29';
+  const settings = () => `${fixture('header.html')}<form id="form-edit" action="${editPath}">
+    <input type="number" name="Book[unsub_limit]" value="${limit}">
+    <input type="number" name="Book[unsub_hours]" value="16">
+    <input type="number" name="Book[unsub_minutes]" value="23">
+  </form>`;
+  const { ctx, calls, advance } = H.fakeCtx({ routes: async (url) => ({ body: url === publicPath ? html : settings() }) });
+  const keepIncomeFresh = () => ctx.store.set('income', { value: 1, dateKey: core.mskDateKey(ctx.now()), at: ctx.now() });
+  const book = () => ctx.store.get('books', {})[id];
+  ctx.store.set('crawl', { total: 1 });
+  ctx.store.set('queue', [{ id, prio: 2, notBefore: 0 }]);
+  keepIncomeFresh();
+
+  assert.equal(await core.runOnce(ctx), 'book');
+  assert.equal(book().status, 'done');
+  assert.equal(book().unsubLimit, 29);
+  assert.equal(book().unsubCheckAt, Date.UTC(2026, 8, 24, 13, 28));
+  assert.equal(await core.runOnce(ctx), 'idle');
+
+  limit = '';
+  advance(DAY);
+  keepIncomeFresh();
+  assert.equal(await core.runOnce(ctx), 'unsub');
+  assert.equal(book().unsubLimit, 29);
+  assert.equal(book().unsubError, true);
+
+  limit = '0';
+  advance(DAY);
+  keepIncomeFresh();
+  assert.equal(await core.runOnce(ctx), 'unsub');
+  assert.deepEqual([book().unsubLimit, book().unsubExhaustedAt, book().unsubError], [0, ctx.now(), false]);
+  assert.deepEqual(calls.map((c) => [c.method, c.url]), [['GET', publicPath], ['GET', editPath], ['GET', editPath], ['GET', editPath]]);
+
+  ctx.store.update('books', {}, (books) => {
+    books[id].unsubExhaustedAt = null;
+    return books;
+  });
+  advance(DAY);
+  keepIncomeFresh();
+  assert.equal(await core.runOnce(ctx), 'unsub');
+  assert.equal(book().unsubExhaustedAt, null);
+  limit = '1';
+  advance(DAY);
+  keepIncomeFresh();
+  assert.equal(await core.runOnce(ctx), 'unsub');
+  limit = '0';
+  advance(DAY);
+  keepIncomeFresh();
+  assert.equal(await core.runOnce(ctx), 'unsub');
+  assert.equal(book().unsubExhaustedAt, ctx.now());
+});
+
+test('runOnce: старые записи завершённых книг получают лимит без сброса статуса', async () => {
+  const editPath = '/book/7/edit/info';
+  const html = `${fixture('header.html')}<form id="form-edit" action="${editPath}"><input name="Book[unsub_limit]" value="-1"></form>`;
+  const { ctx, calls } = H.fakeCtx({ routes: async () => ({ body: html }) });
+  ctx.store.set('crawl', { total: 1 });
+  ctx.store.set('income', { value: 1, dateKey: core.mskDateKey(NOW), at: NOW });
+  ctx.store.set('books', { 7: Object.assign(core.newRecord(7, 'Старая книга'), { checkedAt: NOW - DAY, status: 'dismissed' }) });
+  assert.equal(await core.runOnce(ctx), 'unsub');
+  const b = ctx.store.get('books', {})[7];
+  assert.deepEqual([b.status, b.unsubLimit, b.unsubCheckAt], ['dismissed', -1, NOW + DAY]);
+  assert.deepEqual(calls.map((c) => c.url), [editPath]);
+});
+
+test('runOnce: нулевой лимит при первой проверке не создаёт уведомление', async () => {
+  const editPath = '/book/7/edit/info';
+  const html = `${fixture('header.html')}<form id="form-edit" action="${editPath}"><input name="Book[unsub_limit]" value="0"></form>`;
+  const { ctx } = H.fakeCtx({ routes: async () => ({ body: html }) });
+  ctx.store.set('crawl', { total: 1 });
+  ctx.store.set('income', { value: 1, dateKey: core.mskDateKey(NOW), at: NOW });
+  ctx.store.set('books', { 7: Object.assign(core.newRecord(7), { checkedAt: NOW - MINUTE }) });
+  assert.equal(await core.runOnce(ctx), 'unsub');
+  const books = ctx.store.get('books', {});
+  assert.equal(books[7].unsubLimit, 0);
+  assert.deepEqual(core.bellModel(books, null, [], null, null, NOW).exhausted, []);
+});
+
 test('readBook: нет сети — повтор через 5 минут, статус прежний', async () => {
   const { ctx } = H.fakeCtx({ routes: async () => new TypeError('Failed to fetch') });
   ctx.store.set('queue', [{ id: 7, prio: 2, notBefore: 0 }]);

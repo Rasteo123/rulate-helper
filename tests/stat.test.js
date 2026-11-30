@@ -40,6 +40,17 @@ test('refreshIncome: уже стоит «Сегодня» — один запр�
   assert.deepEqual(ctx.store.get('income', null), { value: 312.40, dateKey: '2026-09-24', at: NOW, error: null, failedAt: 0 });
 });
 
+test('refreshIncome: доход за сегодня включает итог сбора на главы', async () => {
+  const server = H.statServer({ state: { period: 1 } });
+  const doc = H.docFrom(server.render());
+  const total = doc.querySelector('table.tablesorter').tFoot.rows[0];
+  total.cells[3].textContent = '1\u00a0234,56';
+  const { ctx, calls } = H.fakeCtx({ routes: async () => ({ body: doc.documentElement.outerHTML }) });
+  assert.equal(await core.refreshIncome(ctx), true);
+  assert.equal(ctx.store.get('income', null).value, 1546.96);
+  assert.equal(calls.length, 1);
+});
+
 test('refreshIncome: из «Месяц» — переключает, берёт доход, возвращает «Месяц»', async () => {
   const server = H.statServer({ state: { period: 2 } });
   const { ctx, calls } = H.fakeCtx({ routes: server.route });
@@ -125,12 +136,26 @@ test('withStatView: лимит посреди переключения — во�
   assert.equal(ctx.store.get('statRestore', null), null);
 });
 
-test('rescan: «Всё время» — все книги в очередь обхода, выбор возвращён', async () => {
+test('rescan: без списка в профиле использует статистику «Всё время» и возвращает выбор', async () => {
   const server = H.statServer({ state: { period: 1 } });
   const { ctx } = H.fakeCtx({ routes: server.route });
   await core.rescan(ctx);
   assert.equal(server.state.period, 1);
   assert.deepEqual(ctx.store.get('queue', []).map((q) => [q.id, q.prio]), [[231602, 2], [246540, 2], [246661, 2]]);
-  assert.deepEqual(ctx.store.get('crawl', null), { total: 3, startedAt: NOW });
+  assert.deepEqual(ctx.store.get('crawl', null), { total: 3, startedAt: ctx.now(), version: 2 });
   assert.equal(ctx.store.get('books', {})[246540].status, 'new');
+});
+
+test('rescan: обходит профиль с пагинацией, включая книги без продаж', async () => {
+  const first = '<tr><td><a href="/book/55?bt_page=profile">Первая</a><a href="/book/55/stat">Статистика</a></td></tr>';
+  const second = '<tr><td><a href="/book/56/">Вторая</a><a href="/book/55">Первая</a></td></tr>';
+  const profile = (rows, pager) => `${H.fixture('header.html')}<table id="people">${rows}</table>${pager}`;
+  const next = '<ul class="pagination"><li class="next"><a href="/users/4745?GroupMember_page=2">»</a></li></ul>';
+  const last = '<ul class="pagination"><li class="next disabled"><a href="/users/4745?GroupMember_page=2">»</a></li></ul>';
+  const pages = { '/users/4745': profile(first, next), '/users/4745?GroupMember_page=2': profile(second, last) };
+  const { ctx, calls } = H.fakeCtx({ routes: async (url) => ({ body: pages[url] }) });
+  await core.rescan(ctx);
+  assert.deepEqual(calls.map((c) => [c.method, c.url]), Object.keys(pages).map((url) => ['GET', url]));
+  assert.deepEqual(ctx.store.get('queue', []).map((q) => q.id), [55, 56]);
+  assert.equal(ctx.store.get('crawl', null).total, 2);
 });

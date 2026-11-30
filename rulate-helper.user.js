@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Rulate Helper: доход и отложка
 // @namespace    Rasteo123/rulate-helper
-// @version      1.1.1
-// @description  Доход за сегодня рядом с балансом и колокольчик, когда отложка книги закончилась
+// @version      1.2.1
+// @description  Доход за сегодня и уведомления о конце отложки и автооткрытия глав
 // @homepageURL  https://github.com/Rasteo123/rulate-helper
 // @supportURL   https://github.com/Rasteo123/rulate-helper/issues
 // @updateURL    https://raw.githubusercontent.com/Rasteo123/rulate-helper/main/rulate-helper.user.js
@@ -121,6 +121,8 @@
   // ---- core: page parsers ----
 
   const USER_HREF = /^\/users\/(\d+)$/;
+  const BALANCE_SELECTOR = '.main-header-balance:not(.income-counter-container)';
+  const BOOK_EDIT_PATH = /^\/book\/(\d+)\/edit(?:\/info)?\/?$/;
 
   function parseUid(doc) {
     for (const a of doc.querySelectorAll('.main-header-avatar_dropdown-menu a[href]')) {
@@ -132,10 +134,46 @@
 
   // Баланс RC из шапки: «6 993.75» → 6993.75. \s в JS ловит и неразрывный пробел.
   function parseBalance(doc) {
-    const el = doc.querySelector('.main-header-balance span') || doc.querySelector('.main-header-avatar_dropdown-menu_payments-balance span');
-    if (!el) return null;
-    const value = parseFloat(el.textContent.replace(/\s/g, '').replace(',', '.'));
-    return Number.isFinite(value) ? value : null;
+    for (const selector of [`${BALANCE_SELECTOR} > a`, '.main-header-avatar_dropdown-menu_payments-balance span']) {
+      const el = doc.querySelector(selector);
+      if (!el) continue;
+      const amount = el.textContent.replace(/\s/g, '').replace(',', '.');
+      if (/^-?\d+(?:\.\d+)?$/.test(amount)) return Number(amount);
+    }
+    return null;
+  }
+
+  function parseUnsubLimit(doc, id) {
+    const form = doc.querySelector('form#form-edit');
+    const path = form && BOOK_EDIT_PATH.exec(form.getAttribute('action'));
+    if (!path || Number(path[1]) !== id) return null;
+    const field = form.querySelector('input[name="Book[unsub_limit]"]');
+    const raw = field && clean(field.value).replace(/^−/, '-');
+    if (!raw || !/^-?\d+$/.test(raw)) return null;
+    const limit = Number(raw);
+    return Number.isSafeInteger(limit) && limit >= -1 ? limit : null;
+  }
+
+  function nextUnsubCheck(doc, limit, nowMs) {
+    if (limit <= 0) return nowMs + DAY;
+    const hour = doc.querySelector('#form-edit input[name="Book[unsub_hours]"]')?.value;
+    const minute = doc.querySelector('#form-edit input[name="Book[unsub_minutes]"]')?.value;
+    if (!/^\d{1,2}$/.test(hour) || !/^\d{1,2}$/.test(minute) || Number(hour) > 23 || Number(minute) > 59) return nowMs + DAY;
+    const { year, month, day } = mskParts(nowMs);
+    const afterSchedule = mskToUtc(year, month, day, Number(hour), Number(minute)) + 5 * MINUTE;
+    return afterSchedule > nowMs ? afterSchedule : afterSchedule + DAY;
+  }
+
+  function parseProfileBooks(doc) {
+    const table = doc.querySelector('#people');
+    if (!table) return null;
+    const ids = new Set();
+    for (const link of table.querySelectorAll('a[href^="/book/"]')) {
+      const match = /^\/book\/(\d+)\/?(?:[?#]|$)/.exec(link.getAttribute('href'));
+      if (match) ids.add(Number(match[1]));
+    }
+    const next = doc.querySelector('.pagination .next:not(.disabled) a[href]');
+    return { ids: [...ids], next: next && next.getAttribute('href') };
   }
 
   function parseBookPage(doc, nowMs) {
@@ -209,12 +247,15 @@
     const table = doc.querySelector('table.tablesorter');
     if (table) {
       const heads = Array.from(table.querySelectorAll('thead th')).map((th) => clean(th.textContent));
-      const col = heads.indexOf('Доход');
       const total = Array.from(table.querySelectorAll('tr')).find((tr) => tr.cells[0] && clean(tr.cells[0].textContent) === 'Всего');
-      if (col >= 0 && total && total.cells[col]) {
-        const value = parseFloat(total.cells[col].textContent.replace(/[\s\u00a0]/g, '').replace(',', '.'));
-        if (Number.isFinite(value)) income = value;
-      }
+      const readCents = (name) => {
+        const text = total?.cells[heads.indexOf(name)]?.textContent || '';
+        const value = parseFloat(text.replace(/\s/g, '').replace(',', '.').replace(/^−/, '-'));
+        return Number.isFinite(value) ? Math.round(value * 100) : null;
+      };
+      const earnings = readCents('Доход');
+      const chapterFund = heads.includes('Сбор на главы') ? readCents('Сбор на главы') : 0;
+      if (earnings !== null && chapterFund !== null) income = (earnings + chapterFund) / 100;
     }
 
     const bookIds = [];
@@ -225,12 +266,18 @@
     return { period, forBooks, by, start, end, books, income, bookIds, balance: parseBalance(doc) };
   }
 
-  Object.assign(api, { parseUid, parseBalance, parseBookPage, parseStatPage });
+  Object.assign(api, { parseUid, parseBalance, parseUnsubLimit, parseProfileBooks, parseBookPage, parseStatPage });
 
   // ---- core: decisions ----
 
   const STATE_ACTIVE = 'В работе';
   const TRACKED = ['stock', 'stalled'];
+
+  function unsubDue(book, nowMs) {
+    if (!book || book.gone) return false;
+    if (book.unsubCheckAt === undefined) return book.checkedAt > 0 && book.fails === 0;
+    return book.unsubCheckAt !== null && book.unsubCheckAt <= nowMs;
+  }
 
   function newRecord(id, title) {
     return { id, title: title || '', state: '', stock: 0, lastAt: null, status: 'new', checkAt: 0, checkedAt: 0, fails: 0, note: '' };
@@ -345,6 +392,9 @@
     const finished = list.filter((b) => b.status === 'finished').sort((a, b) => (b.lastAt || 0) - (a.lastAt || 0));
     const soon = (b) => (b.lastAt == null ? Number.MAX_SAFE_INTEGER : b.lastAt);
     const tracking = list.filter((b) => TRACKED.includes(b.status) || b.status === 'error').sort((a, b) => soon(a) - soon(b));
+    const exhausted = list.filter((b) => !b.gone && b.unsubLimit === 0 && b.unsubExhaustedAt)
+      .sort((a, b) => b.unsubExhaustedAt - a.unsubExhaustedAt);
+    const unlimited = list.filter((b) => !b.gone && b.unsubLimit === -1).sort((a, b) => a.title.localeCompare(b.title, 'ru'));
     const checkedAt = list.reduce((m, b) => Math.max(m, b.checkedAt || 0), 0);
     // alert — одно предупреждение или список (общее и про возврат статистики).
     const active = [].concat(alert || []).filter((a) => a && a.text && (!a.until || a.until > nowMs));
@@ -355,9 +405,14 @@
     }
     const broken = list.filter((b) => b.status === 'error' && !b.gone).length;
     if (broken >= 3) alerts.push(`Не разбираю страницы ${broken} ${pluralRu(broken, 'книги', 'книг', 'книг')} — возможно, Rulate поменял вёрстку`);
+    const unreadableLimits = list.filter((b) => !b.gone && b.unsubError).length;
+    if (unreadableLimits) alerts.push(`Не удалось обновить лимиты автооткрытия у ${unreadableLimits} ${pluralRu(unreadableLimits, 'книги', 'книг', 'книг')}`);
     return {
       finished,
       tracking,
+      exhausted,
+      unlimited,
+      unsubPending: list.filter((b) => b.unsubLimit == null && unsubDue(b, nowMs)).length,
       stockCount: list.filter((b) => TRACKED.includes(b.status)).length,
       progress: crawlProgress(crawl, queue),
       checkedAt: checkedAt || null,
@@ -501,8 +556,9 @@
 
   const RESTORE_FAILED = 'Не удалось вернуть ваш выбор на странице статистики — проверьте период вручную';
   const RESTORE_ATTEMPTS = 3;
+  const CRAWL_VERSION = 2;
   // Эти ошибки не про статистику: пауза Rulate или смена ведущей вкладки. Возврат ждёт.
-  const isPause = (e) => !!e && (e.kind === 'rate' || e.kind === 'ban' || e.kind === 'lost');
+  const isPause = (e) => !!e && ['rate', 'ban', 'lost', 'session'].includes(e.kind);
 
   // Нужны: выбранный период, «Все» и «по переводам» — список книг есть только в этой разбивке.
   function planStatSwitch(stat, wantPeriod) {
@@ -620,7 +676,7 @@
   async function refreshIncome(ctx) {
     try {
       const view = await withStatView(ctx, 1);
-      if (view.income == null) throw new RulateError('parse', 'в статистике нет строки «Всего» или столбца «Доход»');
+      if (view.income == null) throw new RulateError('parse', 'не удалось прочитать итоги дохода и сбора на главы');
       ctx.store.set('income', { value: view.income, dateKey: mskDateKey(ctx.now()), at: ctx.now(), error: null, failedAt: 0 });
       noteBalance(ctx, view.balance, true);
       addBooks(ctx, view.bookIds, 1);
@@ -633,16 +689,55 @@
     }
   }
 
+  async function profileBookIds(ctx) {
+    const profile = `/users/${ctx.uid}`;
+    const ids = new Set();
+    const visited = new Set();
+    let path = profile;
+    while (path) {
+      if (visited.has(path)) throw new RulateError('parse', 'страницы переводов зациклились');
+      let res;
+      try {
+        res = await request(ctx, path);
+      } catch (e) {
+        if (path === profile && e.status === 404) return null;
+        throw e;
+      }
+      const doc = ctx.parse(res.text);
+      if (!sessionMatches(ctx, doc)) throw new RulateError('session', 'изменилась сессия Rulate');
+      const page = parseProfileBooks(doc);
+      if (!page && path === profile) return null;
+      if (!page) throw new RulateError('parse', 'в профиле не найден список переводов');
+      noteBalance(ctx, parseBalance(doc));
+      page.ids.forEach((id) => ids.add(id));
+      visited.add(path);
+      path = page.next;
+      if (path && (!path.startsWith(`${profile}?`) || !new URLSearchParams(path.split('?')[1]).has('GroupMember_page'))) {
+        throw new RulateError('parse', 'не понял ссылку на следующую страницу переводов');
+      }
+    }
+    return [...ids];
+  }
+
   async function rescan(ctx) {
-    const view = await withStatView(ctx, 0);
-    noteBalance(ctx, view.balance);
-    if (!view.bookIds.length) throw new RulateError('parse', 'в статистике за «Всё время» нет книг');
+    let ids = await profileBookIds(ctx);
+    if (ids === null) {
+      const view = await withStatView(ctx, 0);
+      noteBalance(ctx, view.balance);
+      if (!view.bookIds.length) throw new RulateError('parse', 'в статистике за «Всё время» нет книг');
+      ids = view.bookIds;
+    }
+    const now = ctx.now();
+    const queuedAt = new Map(ctx.store.get('queue', []).map((item) => [item.id, item.notBefore]));
     ctx.store.update('books', {}, (b) => {
-      for (const id of view.bookIds) if (!b[id]) b[id] = newRecord(id);
+      for (const id of ids) {
+        if (!b[id]) b[id] = newRecord(id);
+        else if (b[id].unsubCheckAt != null) b[id].unsubCheckAt = Math.max(Math.min(b[id].unsubCheckAt, now), queuedAt.get(id) || 0);
+      }
       return b;
     });
-    ctx.store.update('queue', [], (q) => enqueue(q, view.bookIds.map((id) => ({ id, prio: 2, notBefore: 0, crawl: true }))));
-    ctx.store.set('crawl', { total: view.bookIds.length, startedAt: ctx.now() });
+    ctx.store.update('queue', [], (q) => enqueue(q.map(({ crawl, ...item }) => item), ids.map((id) => ({ id, prio: 2, notBefore: 0, crawl: true }))));
+    ctx.store.set('crawl', { total: ids.length, startedAt: now, version: CRAWL_VERSION });
   }
 
   Object.assign(api, {
@@ -651,14 +746,19 @@
 
   // ---- runtime: books & loop ----
 
+  function updateBook(ctx, id, fn) {
+    return ctx.store.update('books', {}, (b) => {
+      b[id] = fn(b[id] || newRecord(id));
+      return b;
+    })[id];
+  }
+
   // Из очереди снимается только то, что уже наступило: перечитывание после
   // сохранения формы (notBefore в будущем) должно дождаться своего часа.
   function saveBook(ctx, id, fn) {
-    ctx.store.update('books', {}, (b) => {
-      b[id] = fn(b[id] || newRecord(id));
-      return b;
-    });
+    const book = updateBook(ctx, id, fn);
     ctx.store.update('queue', [], (q) => dequeue(q, id, ctx.now()));
+    return book;
   }
 
   // Баланс в шапке поменялся — пришли деньги (или вы их потратили): доход пора обновить,
@@ -669,6 +769,65 @@
     if (prev && prev.value === value) return;
     ctx.store.set('balance', { value, at: ctx.now() });
     if (prev && !silent) ctx.store.update('tasks', {}, (t) => Object.assign({}, t, { balanceChanged: ctx.now() }));
+  }
+
+  function sessionMatches(ctx, doc) {
+    if (parseUid(doc) === ctx.uid) return true;
+    const until = ctx.now() + 30 * MINUTE;
+    ctx.store.update('rate', NO_RATE, (r) => Object.assign({}, r, { pausedUntil: until }));
+    ctx.store.set('alert', { text: `Rulate открылся не под вашим аккаунтом — вы вышли? Проверю снова в ${mskTime(until)} МСК`, until });
+    return false;
+  }
+
+  function applyBookPage(ctx, id, doc, parsed, rec) {
+    const book = applyParse(rec, parsed, ctx.now());
+    if (book.fails) return book;
+    const canEdit = doc.querySelector(`a[href="/book/${id}/edit"], a[href="/book/${id}/edit/info"]`);
+    if (!canEdit) return Object.assign(book, { unsubCheckAt: null, unsubLimit: null, unsubError: false });
+    if (book.unsubCheckAt === null) book.unsubCheckAt = ctx.now();
+    return book;
+  }
+
+  function saveUnsubLimit(ctx, id, limit, doc, started) {
+    const now = ctx.now();
+    updateBook(ctx, id, (book) => {
+      if (book.unsubReadAt > started) return book;
+      // Ноль при первом чтении или после закрытия уведомления не создаёт событие.
+      const exhaustedAt = limit === 0 && (book.unsubLimit > 0 ? now : book.unsubExhaustedAt);
+      return Object.assign(book, {
+        unsubLimit: limit,
+        unsubReadAt: now,
+        unsubExhaustedAt: exhaustedAt || null,
+        unsubCheckAt: book.unsubCheckAt > started ? book.unsubCheckAt : nextUnsubCheck(doc, limit, now),
+        unsubError: false,
+      });
+    });
+  }
+
+  async function readUnsubLimit(ctx, id) {
+    const started = ctx.now();
+    let res;
+    try {
+      res = await request(ctx, `/book/${id}/edit/info`);
+    } catch (e) {
+      if (isPause(e)) throw e;
+      const unavailable = [403, 404, 410].includes(e.status);
+      updateBook(ctx, id, (book) => {
+        if (book.unsubReadAt > started || book.unsubCheckAt > started) return book;
+        if (unavailable && book.unsubLimit == null) return Object.assign(book, { unsubCheckAt: null, unsubError: false });
+        return Object.assign(book, { unsubCheckAt: ctx.now() + 30 * MINUTE, unsubError: true });
+      });
+      return;
+    }
+    const doc = ctx.parse(res.text);
+    if (!sessionMatches(ctx, doc)) return;
+    noteBalance(ctx, parseBalance(doc));
+    const limit = parseUnsubLimit(doc, id);
+    if (limit !== null) saveUnsubLimit(ctx, id, limit, doc, started);
+    else updateBook(ctx, id, (book) => {
+      if (book.unsubReadAt > started || book.unsubCheckAt > started) return book;
+      return Object.assign(book, { unsubCheckAt: ctx.now() + DAY, unsubError: true });
+    });
   }
 
   async function readBook(ctx, id) {
@@ -694,15 +853,10 @@
     const doc = ctx.parse(res.text);
     // Вышли из аккаунта или вошли другим: чужой вид страницы может не показать отложку.
     // Это беда всей сессии, а не книги: общая пауза, книга и очередь не трогаются.
-    if (parseUid(doc) !== ctx.uid) {
-      const until = ctx.now() + 30 * MINUTE;
-      ctx.store.update('rate', NO_RATE, (r) => Object.assign({}, r, { pausedUntil: until }));
-      ctx.store.set('alert', { text: `Rulate открылся не под вашим аккаунтом — вы вышли? Проверю снова в ${mskTime(until)} МСК`, until });
-      return;
-    }
+    if (!sessionMatches(ctx, doc)) return;
     noteBalance(ctx, parseBalance(doc));
     const parsed = parseBookPage(doc, ctx.now());
-    saveBook(ctx, id, (rec) => (parsed.ok ? applyParse(rec, parsed, ctx.now()) : applyFailure(rec, parsed.reason, ctx.now())));
+    return saveBook(ctx, id, (rec) => (parsed.ok ? applyBookPage(ctx, id, doc, parsed, rec) : applyFailure(rec, parsed.reason, ctx.now())));
   }
 
   // Статистику трогает только одна вкладка за раз. ctx.lock — navigator.locks с ifAvailable:
@@ -760,10 +914,18 @@
     if (ctx.store.get('rate', NO_RATE).pausedUntil > now) return 'paused';
     const job = statJob(ctx, now);
     if (job && (await withLock(ctx, () => runStatJob(ctx, job))) !== LOCK_BUSY) return job;
-    const id = pickNext(ctx.store.get('queue', []), ctx.store.get('books', {}), now);
-    if (id == null) return 'idle';
-    await readBook(ctx, id);
-    return 'book';
+    const books = ctx.store.get('books', {});
+    const id = pickNext(ctx.store.get('queue', []), books, now);
+    if (id != null) {
+      const book = await readBook(ctx, id);
+      if (unsubDue(book, ctx.now())) await readUnsubLimit(ctx, id);
+      return 'book';
+    }
+    const due = Object.values(books).filter((b) => unsubDue(b, now));
+    if (!due.length) return 'idle';
+    due.sort((a, b) => (a.unsubCheckAt || 0) - (b.unsubCheckAt || 0));
+    await readUnsubLimit(ctx, due[0].id);
+    return 'unsub';
   }
 
   Object.assign(api, { saveBook, noteBalance, readBook, runOnce });
@@ -774,6 +936,7 @@
   const GREY = '#8b949e';
   const BELL_SVG = '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/><path d="M9.3 10.6l1.9 1.9 3.5-3.6" stroke-width="1.8"/></svg>';
   const STYLE = [
+    '.rh-has-income > .income-counter-container{display:none!important}',
     // Доход стоит в самой строке баланса, сразу за суммой, и шрифт у него как у суммы.
     // Без position:absolute: строка не вылезает за край шапки и не мешает курсору на пути к меню профиля.
     '.rh-income{display:flex;align-items:center;gap:2px;margin-left:4px;white-space:nowrap;font-size:.68rem;font-weight:600;line-height:1.19;user-select:none;-webkit-user-select:none;cursor:default}',
@@ -818,7 +981,7 @@
   }
 
   function mountIncome(doc) {
-    const balance = doc.querySelector('.main-header-balance');
+    const balance = doc.querySelector(BALANCE_SELECTOR);
     if (!balance) return null;
     injectStyle(doc);
     const root = make(doc, 'div', 'rh-income');
@@ -828,6 +991,7 @@
     refresh.title = 'Обновить доход';
     root.append(value, refresh);
     balance.appendChild(root);
+    balance.parentElement.classList.add('rh-has-income');
     return { root, value, refresh };
   }
 
@@ -837,7 +1001,7 @@
     const sign = has && income.value < 0 ? '−' : '+';
     ui.value.textContent = has ? `(${sign}${formatMoney(Math.abs(income.value))})` : (income && income.error ? '(?)' : '(…)');
     ui.value.style.color = has && !stale && income.value > 0 ? GREEN : GREY;
-    const lines = ['Доход за сегодня по статистике Rulate, с 00:00 МСК.'];
+    const lines = ['Доход за сегодня с учётом сбора на главы, с 00:00 МСК.'];
     if (has) lines.push(`Обновлено в ${mskTime(income.at)} МСК.`);
     if (stale) lines.push('Устарело.');
     if (income && income.error) lines.push(`Ошибка: ${income.error}`);
@@ -855,7 +1019,7 @@
     const btn = make(doc, 'button', 'rh-bell-btn');
     btn.type = 'button';
     btn.innerHTML = BELL_SVG;
-    btn.setAttribute('aria-label', 'Отложка');
+    btn.setAttribute('aria-label', 'Отложка и автооткрытие глав');
     btn.setAttribute('aria-expanded', 'false');
     const badge = make(doc, 'span', 'rh-bell-badge');
     badge.hidden = true;
@@ -869,7 +1033,7 @@
     if (rulateBell) rulateBell.after(root);
     else if (profile) menu.insertBefore(root, profile);
     else menu.appendChild(root);
-    return { root, btn, badge, warn, panel, rulateBell, collapsed: true, lastSig: '' };
+    return { root, btn, badge, warn, panel, rulateBell, collapsed: true, unlimitedCollapsed: true, lastSig: '' };
   }
 
   // Цвета берём у колокольчика Rulate: так список свой и в светлой, и в тёмной теме.
@@ -884,64 +1048,85 @@
     ui.panel.style.color = menu && menu.color ? menu.color : '#e6edf3';
   }
 
+  function appendSection(ui, handlers, key, title, books) {
+    const collapsed = ui[key];
+    const head = make(ui.root.ownerDocument, 'button', 'rh-sec rh-sec-toggle', `${collapsed ? '▸' : '▾'} ${title} (${books.length})`);
+    head.type = 'button';
+    head.setAttribute('aria-expanded', String(!collapsed));
+    head.addEventListener('click', () => {
+      ui[key] = !ui[key];
+      ui.refocus = key;
+      handlers.rerender();
+    });
+    ui.panel.append(head);
+    if (ui.refocus === key) {
+      ui.refocus = null;
+      head.focus();
+    }
+    return !collapsed;
+  }
+
+  function appendNotice(ui, title, href, subtitle, dismiss) {
+    const doc = ui.root.ownerDocument;
+    const item = make(doc, 'div', 'rh-item');
+    const main = make(doc, 'div', 'rh-item-main');
+    const link = make(doc, 'a', null, title);
+    link.href = href;
+    main.append(link, make(doc, 'div', 'rh-sub', subtitle));
+    item.append(main);
+    if (dismiss) {
+      const x = make(doc, 'button', 'rh-x', '×');
+      x.type = 'button';
+      x.title = 'Убрать из списка';
+      x.addEventListener('click', dismiss);
+      item.append(x);
+    }
+    ui.panel.append(item);
+  }
+
   function renderBell(ui, model, handlers, nowMs) {
     const n = model.finished.length;
-    ui.badge.hidden = n === 0;
-    ui.badge.textContent = String(n);
+    const exhausted = model.exhausted.length;
+    ui.badge.hidden = n + exhausted === 0;
+    ui.badge.textContent = String(n + exhausted);
     ui.warn.hidden = model.alerts.length === 0;
     ui.btn.title = n
       ? `Отложка закончилась: ${n} ${pluralRu(n, 'книга', 'книги', 'книг')}`
       : `Отложка: слежу за ${model.stockCount} ${pluralRu(model.stockCount, 'книгой', 'книгами', 'книгами')}`;
-    const sig = JSON.stringify([model, ui.collapsed]);
+    if (exhausted) ui.btn.title += `\nЛимит автооткрытия исчерпан у ${exhausted} ${pluralRu(exhausted, 'книги', 'книг', 'книг')}`;
+    const sig = JSON.stringify([model, ui.collapsed, ui.unlimitedCollapsed]);
     if (ui.panel.hidden || sig === ui.lastSig) return;
     ui.lastSig = sig;
     const doc = ui.root.ownerDocument;
     const p = ui.panel;
     p.textContent = '';
+    if (exhausted) p.append(make(doc, 'div', 'rh-sec', 'Лимит автооткрытия исчерпан'));
+    for (const b of model.exhausted) {
+      const when = `${mskDay(b.unsubExhaustedAt, nowMs)} в ${mskTime(b.unsubExhaustedAt)} МСК`;
+      appendNotice(ui, b.title || `Книга ${b.id}`, `/book/${b.id}/edit/info#rh-unsub`, `Обнаружено ${when}`, () => handlers.dismissUnsub(b.id));
+    }
     p.append(make(doc, 'div', 'rh-sec', 'Отложка закончилась'));
     if (!n) p.append(make(doc, 'div', 'rh-empty', 'Пока ни одна отложка не закончилась'));
     for (const b of model.finished) {
-      const item = make(doc, 'div', 'rh-item');
-      const main = make(doc, 'div', 'rh-item-main');
-      const link = make(doc, 'a', null, b.title || `Книга ${b.id}`);
-      link.href = `/book/${b.id}/edit/info`;
       const sub = b.lastAt ? `последняя глава вышла ${mskDay(b.lastAt, nowMs)} в ${mskTime(b.lastAt)} МСК` : 'найдена при первом обходе';
-      main.append(link, make(doc, 'div', 'rh-sub', sub));
-      const x = make(doc, 'button', 'rh-x', '×');
-      x.type = 'button';
-      x.title = 'Убрать из списка';
-      x.addEventListener('click', () => handlers.dismiss(b.id));
-      item.append(main, x);
-      p.append(item);
+      appendNotice(ui, b.title || `Книга ${b.id}`, `/book/${b.id}/edit/info`, sub, () => handlers.dismiss(b.id));
     }
-    const head = make(doc, 'button', 'rh-sec rh-sec-toggle', `${ui.collapsed ? '▸' : '▾'} Ещё в отложке (${model.tracking.length})`);
-    head.type = 'button';
-    head.setAttribute('aria-expanded', String(!ui.collapsed));
-    head.addEventListener('click', () => {
-      ui.collapsed = !ui.collapsed;
-      ui.refocus = true;
-      handlers.rerender();
-    });
-    p.append(head);
-    // Список пересобран — вернуть фокус на новый заголовок, чтобы клавиатура не теряла место.
-    if (ui.refocus) {
-      ui.refocus = false;
-      head.focus();
-    }
-    if (!ui.collapsed) {
+    if (appendSection(ui, handlers, 'collapsed', 'Ещё в отложке', model.tracking)) {
       for (const b of model.tracking) {
-        const item = make(doc, 'div', 'rh-item');
-        const main = make(doc, 'div', 'rh-item-main');
-        const link = make(doc, 'a', null, b.title || `Книга ${b.id}`);
-        link.href = `/book/${b.id}`;
         const parts = [];
         if (b.status !== 'stock') parts.push(`⚠ ${b.note}`);
         if (b.lastAt) parts.push(`${b.stock} ${pluralRu(b.stock, 'глава', 'главы', 'глав')}, до ${mskDay(b.lastAt, nowMs)} ${mskTime(b.lastAt)} МСК`);
-        main.append(link, make(doc, 'div', 'rh-sub', parts.join(' · ')));
-        item.append(main);
-        p.append(item);
+        appendNotice(ui, b.title || `Книга ${b.id}`, `/book/${b.id}`, parts.join(' · '));
       }
     }
+    if (appendSection(ui, handlers, 'unlimitedCollapsed', 'Автооткрытие без лимита (−1)', model.unlimited)) {
+      if (!model.unlimited.length) p.append(make(doc, 'div', 'rh-empty', 'Таких книг пока нет'));
+      for (const b of model.unlimited) {
+        const sub = b.unsubError ? '∞ · данные устарели' : '∞ · без ограничений';
+        appendNotice(ui, b.title || `Книга ${b.id}`, `/book/${b.id}/edit/info#rh-unsub`, sub);
+      }
+    }
+    if (model.unsubPending) p.append(make(doc, 'div', 'rh-empty', `В очереди на проверку автооткрытия: ${model.unsubPending}`));
     for (const text of model.alerts) p.append(make(doc, 'div', 'rh-alert', `⚠ ${text}`));
     const foot = make(doc, 'div', 'rh-foot');
     let status = 'Ещё не проверял';
@@ -985,7 +1170,7 @@
     if (!parsed.ok) return false;
     const known = ctx.store.get('books', {})[id];
     if (!known && parsed.ownerUid !== ctx.uid) return false;
-    saveBook(ctx, id, (rec) => applyParse(rec, parsed, ctx.now()));
+    saveBook(ctx, id, (rec) => applyBookPage(ctx, id, ctx.doc, parsed, rec));
     return true;
   }
 
@@ -998,21 +1183,43 @@
 
   function hookForms(ctx, path) {
     const later = () => ctx.now() + 10 * 1000;
-    const edit = /^\/book\/(\d+)\/edit\/info\/?$/.exec(path);
+    const edit = BOOK_EDIT_PATH.exec(path);
     if (edit) {
       const id = Number(edit[1]);
       const form = ctx.doc.querySelector('form#form-edit');
-      if (form) onFormSend(form, () => ctx.store.update('queue', [], (q) => enqueue(q, [{ id, prio: 0, notBefore: later() }])));
+      if (!form) return;
+      const limit = parseUnsubLimit(ctx.doc, id);
+      if (limit !== null) {
+        addBooks(ctx, [id], 1);
+        saveUnsubLimit(ctx, id, limit, ctx.doc, ctx.now());
+      }
+      if (limit !== null && ctx.win?.location.hash === '#rh-unsub') {
+        ctx.doc.getElementById('team-tab')?.click();
+        form.querySelector('input[name="Book[unsub_limit]"]')?.scrollIntoView?.({ block: 'center' });
+      }
+      onFormSend(form, () => {
+        const notBefore = later();
+        updateBook(ctx, id, (b) => Object.assign(b, { unsubCheckAt: notBefore }));
+        ctx.store.update('queue', [], (q) => enqueue(q, [{ id, prio: 0, notBefore }]));
+      });
       return;
     }
     const mass = /^\/users\/(\d+)\/book_settings\/?$/.exec(path);
     if (!mass || Number(mass[1]) !== ctx.uid) return;
-    const field = ctx.doc.querySelector('[name="BookSettingsTemplate[open_count]"]');
-    if (!field || !field.form) return;
-    onFormSend(field.form, () => {
+    const refreshStock = () => {
       const ids = Object.values(ctx.store.get('books', {})).filter((b) => TRACKED.includes(b.status)).map((b) => b.id);
-      ctx.store.update('queue', [], (q) => enqueue(q, ids.map((id) => ({ id, prio: 0, notBefore: later() }))));
-    });
+      const notBefore = later();
+      ctx.store.update('queue', [], (q) => enqueue(q, ids.map((id) => ({ id, prio: 0, notBefore }))));
+    };
+    const apply = ctx.doc.querySelector('.book-settings-apply-actions [data-role="apply"]');
+    const rollback = ctx.doc.querySelector('.book-settings-rollback-confirm [data-role="rollback-yes"]');
+    if (apply || rollback) {
+      apply?.addEventListener('click', refreshStock, true);
+      rollback?.addEventListener('click', refreshStock, true);
+    } else {
+      const field = ctx.doc.querySelector('[name="BookSettingsTemplate[open_count]"]');
+      if (field?.form) onFormSend(field.form, refreshStock);
+    }
   }
 
   function isLeaderOf(ctx, me) {
@@ -1075,8 +1282,13 @@
     const noLock = ctx.lock ? null : { text: 'Браузер не дал блокировку между вкладками — держите Rulate открытым в одной вкладке' };
     const path = location.pathname;
     noteBalance(ctx, parseBalance(doc));
+    const crawl = ctx.store.get('crawl', null);
+    if (crawl && crawl.version !== CRAWL_VERSION && !(ctx.store.get('backoff', {}).rescan > ctx.now())) {
+      ctx.store.update('tasks', {}, (tasks) => tasks.rescan ? tasks : Object.assign({}, tasks, { rescan: ctx.now() }));
+    }
     const book = /^\/book\/(\d+)\/?$/.exec(path);
     if (book) onBookPage(ctx, Number(book[1]));
+    if (path === `/users/${uid}`) addBooks(ctx, parseProfileBooks(doc)?.ids || [], 1);
     hookForms(ctx, path);
 
     // Если Rulate переделает шапку, без значков, но слежка продолжится.
@@ -1096,6 +1308,7 @@
         if (b[id]) b[id] = Object.assign({}, b[id], { status: 'dismissed' });
         return b;
       }),
+      dismissUnsub: (id) => updateBook(ctx, id, (b) => Object.assign(b, { unsubExhaustedAt: null })),
       rescan: () => ctx.store.update('tasks', {}, (t) => Object.assign({}, t, { rescan: ctx.now() })),
       rerender: () => renderAll(),
     };

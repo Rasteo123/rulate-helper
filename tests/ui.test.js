@@ -35,6 +35,18 @@ test('mountIncome: доход в строке баланса сразу за с�
   assert.equal(core.mountIncome(docFrom('<html><body></body></html>')), null);
 });
 
+test('новая шапка: свой доход заменяет нативный счётчик и сохраняет ссылку с балансом', () => {
+  const doc = headerDoc();
+  const native = doc.createElement('div');
+  native.className = 'main-header-balance income-counter-container';
+  native.innerHTML = '<span class="today-income"><span class="income-value">+123.00</span></span><span class="refresh-income">↻</span>';
+  doc.querySelector('.main-header-balance').before(native);
+  const ui = core.mountIncome(doc);
+  assert.equal(doc.defaultView.getComputedStyle(native).display, 'none');
+  assert.equal(ui.root.previousElementSibling.getAttribute('href'), '/payments');
+  assert.equal(core.parseBalance(doc), 1234.56);
+});
+
 test('строка дохода стоит в ряду баланса, а не висит под шапкой, и не выделяется', () => {
   // Раньше строка висела под балансом (position:absolute): вылезала за нижний край
   // шапки и мешала курсору на пути к меню профиля.
@@ -52,7 +64,7 @@ test('renderIncome: свежий доход зелёный, с пробелом 
   core.renderIncome(ui, { value: 1328.12, dateKey: '2026-09-24', at: NOW, error: null }, NOW, false);
   assert.equal(ui.value.textContent, '(+1\u00a0328.12)');
   assert.match(ui.value.style.color, GREEN);
-  assert.equal(ui.value.title, 'Доход за сегодня по статистике Rulate, с 00:00 МСК.\nОбновлено в 12:00 МСК.');
+  assert.equal(ui.value.title, 'Доход за сегодня с учётом сбора на главы, с 00:00 МСК.\nОбновлено в 12:00 МСК.');
   assert.equal(ui.refresh.classList.contains('rh-spin'), false);
 });
 
@@ -97,7 +109,7 @@ test('mountBell: сразу после колокольчика Rulate и пер
   assert.equal(ui.root.className, 'header-item header-icon-item rh-bell');
   assert.equal(ui.badge.hidden, true);
   assert.equal(ui.panel.hidden, true);
-  assert.equal(ui.btn.getAttribute('aria-label'), 'Отложка');
+  assert.equal(ui.btn.getAttribute('aria-label'), 'Отложка и автооткрытие глав');
   assert.equal(ui.btn.getAttribute('aria-expanded'), 'false');
 });
 
@@ -151,6 +163,32 @@ test('renderBell: прогресс обхода и предупреждения'
   assert.equal(ui.panel.querySelector('.rh-foot span').textContent, 'Обход: 86 из 88');
   assert.deepEqual([...ui.panel.querySelectorAll('.rh-alert')].map((a) => a.textContent), ['⚠ Rulate: Вы забанены']);
   assert.equal(ui.panel.querySelector('.rh-foot').previousElementSibling.className, 'rh-alert');
+});
+
+test('колокольчик уведомляет об исчерпанном лимите и показывает книги с −1', () => {
+  const ui = openBell(headerDoc());
+  const books = {
+    1: rec({ id: 1, title: 'Осталось семь', status: 'done', unsubLimit: 7 }),
+    2: rec({ id: 2, title: 'Без ограничений', status: 'dismissed', unsubLimit: -1 }),
+    3: rec({ id: 3, title: 'Лимит исчерпан', unsubLimit: 0, unsubExhaustedAt: NOW }),
+    4: rec({ id: 4, title: 'Без настроек', unsubLimit: 0 }),
+    5: rec({ id: 5, title: 'Удалена', unsubLimit: -1, gone: true }),
+  };
+  const m = core.bellModel(books, null, [], null, null, NOW);
+  const dismissed = [];
+  const handlers = { ...noop, dismissUnsub: (id) => dismissed.push(id), rerender: () => core.renderBell(ui, m, handlers, NOW) };
+  core.renderBell(ui, m, handlers, NOW);
+  assert.equal(ui.badge.textContent, '1');
+  assert.equal(ui.panel.firstElementChild.textContent, 'Лимит автооткрытия исчерпан');
+  ui.panel.querySelector('.rh-x').click();
+  assert.deepEqual(dismissed, [3]);
+  const unlimited = [...ui.panel.querySelectorAll('.rh-sec-toggle')].at(-1);
+  assert.equal(unlimited.textContent, '▸ Автооткрытие без лимита (−1) (1)');
+  unlimited.click();
+  assert.deepEqual([...ui.panel.querySelectorAll('.rh-item a')].map((e) => e.getAttribute('href')),
+    ['/book/3/edit/info#rh-unsub', '/book/2/edit/info#rh-unsub']);
+  assert.deepEqual([...ui.panel.querySelectorAll('.rh-sub')].map((e) => e.textContent),
+    ['Обнаружено 24 Сен в 12:00 МСК', '∞ · без ограничений']);
 });
 
 test('renderBell: пусто — «слежу за N книгами», без счётчика, «Проверено …»', () => {
