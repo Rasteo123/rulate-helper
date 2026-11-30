@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Rulate Helper: доход и отложка
 // @namespace    Rasteo123/rulate-helper
-// @version      1.3.0
+// @version      1.3.1
 // @description  Чистое изменение баланса и уведомления о конце отложки и автооткрытия глав
 // @homepageURL  https://github.com/Rasteo123/rulate-helper
 // @supportURL   https://github.com/Rasteo123/rulate-helper/issues
@@ -394,7 +394,8 @@
     const tracking = list.filter((b) => TRACKED.includes(b.status) || b.status === 'error').sort((a, b) => soon(a) - soon(b));
     const exhausted = list.filter((b) => !b.gone && b.unsubLimit === 0 && b.unsubExhaustedAt)
       .sort((a, b) => b.unsubExhaustedAt - a.unsubExhaustedAt);
-    const unlimited = list.filter((b) => !b.gone && b.unsubLimit === -1).sort((a, b) => a.title.localeCompare(b.title, 'ru'));
+    const unlimited = list.filter((b) => !b.gone && !b.unsubPendingSave && b.unsubLimit === -1)
+      .sort((a, b) => a.title.localeCompare(b.title, 'ru'));
     const checkedAt = list.reduce((m, b) => Math.max(m, b.checkedAt || 0), 0);
     // alert — одно предупреждение или список (общее и про возврат статистики).
     const active = [].concat(alert || []).filter((a) => a && a.text && (!a.until || a.until > nowMs));
@@ -823,6 +824,7 @@
     const now = ctx.now();
     updateBook(ctx, id, (book) => {
       if (book.unsubReadAt > started) return book;
+      if (book.unsubPendingSave && book.unsubCheckAt > started) return book;
       // Ноль при первом чтении или после закрытия уведомления не создаёт событие.
       const exhaustedAt = limit === 0 && (book.unsubLimit > 0 ? now : book.unsubExhaustedAt);
       return Object.assign(book, {
@@ -831,6 +833,7 @@
         unsubExhaustedAt: exhaustedAt || null,
         unsubCheckAt: book.unsubCheckAt > started ? book.unsubCheckAt : nextUnsubCheck(doc, limit, now),
         unsubError: false,
+        unsubPendingSave: false,
       });
     });
   }
@@ -839,7 +842,7 @@
     const started = ctx.now();
     let res;
     try {
-      res = await request(ctx, `/book/${id}/edit/info`);
+      res = await request(ctx, `/book/${id}/edit/info`, { cache: 'no-store' });
     } catch (e) {
       if (isPause(e)) throw e;
       const unavailable = [403, 404, 410].includes(e.status);
@@ -1226,7 +1229,13 @@
       const limit = parseUnsubLimit(ctx.doc, id);
       if (limit !== null) {
         addBooks(ctx, [id], 1);
-        saveUnsubLimit(ctx, id, limit, ctx.doc, ctx.now());
+        const book = ctx.store.get('books', {})[id];
+        const now = ctx.now();
+        // Открытая форма может содержать старое значение. Расхождение проверяем запросом к серверу.
+        if (!book.unsubPendingSave) {
+          if (!book.unsubReadAt) saveUnsubLimit(ctx, id, limit, ctx.doc, now);
+          else if (book.unsubLimit !== limit) updateBook(ctx, id, (b) => b.unsubPendingSave ? b : { ...b, unsubCheckAt: now });
+        }
       }
       if (limit !== null && ctx.win?.location.hash === '#rh-unsub') {
         ctx.doc.getElementById('team-tab')?.click();
@@ -1234,7 +1243,12 @@
       }
       onFormSend(form, () => {
         const notBefore = later();
-        updateBook(ctx, id, (b) => Object.assign(b, { unsubCheckAt: notBefore }));
+        const submitted = parseUnsubLimit(ctx.doc, id);
+        updateBook(ctx, id, (b) => ({
+          ...b,
+          unsubCheckAt: notBefore,
+          unsubPendingSave: !!b.unsubPendingSave || (submitted !== null && submitted !== b.unsubLimit),
+        }));
         ctx.store.update('queue', [], (q) => enqueue(q, [{ id, prio: 0, notBefore }]));
       });
       return;
@@ -1273,9 +1287,24 @@
   function startLeaderLoop(ctx, me) {
     ctx.isLeader = () => isLeaderOf(ctx, me);
     const beat = () => leaderBeat(ctx, me);
+    let wake;
+    ctx.sleep = (ms) => new Promise((resolve) => {
+      const finish = () => {
+        ctx.win.clearTimeout(timer);
+        wake = null;
+        resolve();
+      };
+      const timer = ctx.win.setTimeout(finish, ms);
+      wake = finish;
+    });
+    const resume = () => {
+      if (beat() && me.visible) wake?.();
+    };
     beat();
-    setInterval(beat, 10 * 1000);
-    ctx.doc.addEventListener('visibilitychange', beat);
+    ctx.win.setInterval(beat, 10 * 1000);
+    ctx.doc.addEventListener('visibilitychange', resume);
+    ctx.win.addEventListener('focus', resume);
+    ctx.win.addEventListener('pageshow', resume);
     ctx.win.addEventListener('pagehide', () => {
       if (ctx.isLeader()) ctx.store.set('lock', null);
     });
@@ -1305,7 +1334,6 @@
       win: window,
       store: createStore(gm, uid),
       now: () => Date.now(),
-      sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
       fetch: (url, opts) => fetch(url, opts),
       parse: (html) => new DOMParser().parseFromString(html, 'text/html'),
       lock: typeof navigator !== 'undefined' && navigator.locks && navigator.locks.request
@@ -1382,7 +1410,7 @@
     startLeaderLoop(ctx, { tabId: Math.random().toString(36).slice(2) + Date.now().toString(36), visible: doc.visibilityState === 'visible' });
   }
 
-  Object.assign(api, { onBookPage, onFormSend, hookForms, isLeaderOf, leaderBeat });
+  Object.assign(api, { onBookPage, onFormSend, hookForms, isLeaderOf, leaderBeat, startLeaderLoop });
 
   // ---- exports ----
 

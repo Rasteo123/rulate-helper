@@ -94,3 +94,40 @@ test('hookForms: переход из колокольчика раскрывае
   assert.equal(opened, true);
   assert.equal(ctx.store.get('books', {})[246540].unsubLimit, -1);
 });
+
+test('hookForms: старая форма с −1 не перезаписывает подтверждённый конечный лимит', () => {
+  const { ctx } = H.fakeCtx({ routes: quiet });
+  const path = '/book/246540/edit/info';
+  ctx.doc = docFrom(`<form id="form-edit" action="${path}"><input name="Book[unsub_limit]" value="-1"></form>`);
+  ctx.store.set('books', { 246540: { ...core.newRecord(246540), unsubLimit: 5, unsubReadAt: NOW - 100, unsubCheckAt: NOW + core.DAY } });
+  core.hookForms(ctx, path);
+  const book = ctx.store.get('books', {})[246540];
+  assert.equal(book.unsubLimit, 5);
+  assert.equal(book.unsubCheckAt, NOW);
+});
+
+test('startLeaderLoop: возвращение на вкладку сразу будит очередь', async () => {
+  const { ctx, calls } = H.fakeCtx({ routes: async () => ({ body: fixture('book-stock.html') }) });
+  ctx.store.set('crawl', { total: 1 });
+  ctx.store.set('income', { mode: 1, value: 1, dateKey: core.mskDateKey(NOW), at: NOW });
+  ctx.doc = new EventTarget();
+  ctx.doc.visibilityState = 'hidden';
+  ctx.win = new EventTarget();
+  ctx.win.setInterval = () => 0;
+  let nextTimer = 0;
+  const timers = new Map();
+  ctx.win.setTimeout = (fn) => { timers.set(++nextTimer, fn); return nextTimer; };
+  ctx.win.clearTimeout = (id) => timers.delete(id);
+  const tick = () => new Promise((resolve) => setImmediate(resolve));
+
+  core.startLeaderLoop(ctx, { tabId: 'test', visible: false });
+  await tick();
+  assert.equal(timers.has(1), true);
+  ctx.store.set('queue', [{ id: 246540, prio: 2, notBefore: 0, crawl: true }]);
+  ctx.doc.visibilityState = 'visible';
+  ctx.doc.dispatchEvent(new Event('visibilitychange'));
+  await tick();
+  assert.equal(timers.has(1), false);
+  assert.deepEqual(calls.map((call) => call.url), ['/book/246540']);
+  assert.deepEqual(ctx.store.get('queue', []), []);
+});

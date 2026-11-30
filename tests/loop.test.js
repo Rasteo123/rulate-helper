@@ -112,6 +112,47 @@ test('runOnce: нулевой лимит при первой проверке н
   assert.deepEqual(core.bellModel(books, null, [], null, null, NOW).exhausted, []);
 });
 
+test('runOnce: ответ, начатый до сохранения лимита, не возвращает книгу в «Без лимита»', async () => {
+  const id = 246540;
+  const editPath = `/book/${id}/edit/info`;
+  const settings = (limit) => `${fixture('header.html')}<form id="form-edit" action="${editPath}">
+    <input type="number" name="Book[unsub_limit]" value="${limit}">
+  </form>`;
+  const bookHTML = fixture('book-stock.html').replace('<h1>', `<a href="/book/${id}/edit">Свойства книги</a><h1>`);
+  let firstRead = true;
+  const caches = [];
+  const { ctx, advance } = H.fakeCtx({ routes: async (url, opts) => {
+    if (url !== editPath) return { body: bookHTML };
+    caches.push(opts.cache);
+    if (!firstRead) return { body: settings(5) };
+    firstRead = false;
+    const form = ctx.doc.getElementById('form-edit');
+    form.elements['Book[unsub_limit]'].value = '5';
+    advance(1);
+    form.dispatchEvent(new ctx.doc.defaultView.Event('submit', { cancelable: true }));
+    return { body: settings(-1) };
+  } });
+  ctx.doc = H.docFrom(settings(-1));
+  ctx.store.set('crawl', { total: 1 });
+  ctx.store.set('income', { mode: 1, value: 1, dateKey: core.mskDateKey(NOW), at: NOW });
+  core.hookForms(ctx, editPath);
+  ctx.store.set('queue', []);
+  const books = () => ctx.store.get('books', {});
+  ctx.store.set('books', { [id]: { ...books()[id], unsubCheckAt: NOW } });
+  assert.equal(core.bellModel(books(), null, [], null, null, NOW).unlimited.length, 1);
+
+  assert.equal(await core.runOnce(ctx), 'unsub');
+  assert.equal(books()[id].unsubReadAt, NOW);
+  assert.deepEqual(core.bellModel(books(), null, [], null, null, ctx.now()).unlimited, []);
+
+  advance(10000);
+  assert.equal(await core.runOnce(ctx), 'book');
+  assert.equal(books()[id].unsubLimit, 5);
+  assert.equal(books()[id].unsubPendingSave, false);
+  assert.deepEqual(core.bellModel(books(), null, [], null, null, ctx.now()).unlimited, []);
+  assert.deepEqual(caches, ['no-store', 'no-store']);
+});
+
 test('readBook: нет сети — повтор через 5 минут, статус прежний', async () => {
   const { ctx } = H.fakeCtx({ routes: async () => new TypeError('Failed to fetch') });
   ctx.store.set('queue', [{ id: 7, prio: 2, notBefore: 0 }]);
