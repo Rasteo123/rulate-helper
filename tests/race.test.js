@@ -6,14 +6,14 @@ const { core, NOW } = H;
 const { MINUTE } = core;
 const tick = () => new Promise((resolve) => setImmediate(resolve));
 
-// Сервер статистики, у которого POST period=1 ждёт, пока тест его не отпустит.
+// Сервер статистики, у которого POST period=0 ждёт, пока тест его не отпустит.
 function gatedServer() {
   const server = H.statServer({ state: { period: 2 } });
   const gate = {};
   gate.promise = new Promise((resolve) => { gate.release = resolve; });
   gate.reached = false;
   const route = async (url, opts = {}) => {
-    if (opts.method === 'POST' && opts.body === 'period=1' && !gate.passed) {
+    if (opts.method === 'POST' && opts.body === 'period=0' && !gate.passed) {
       gate.reached = true;
       await gate.promise;
       gate.passed = true;
@@ -29,17 +29,17 @@ test('две вкладки: пока одна переключает стати
   const lock = H.fakeLocks();
   const a = H.fakeCtx({ routes: route, gm, lock });
   const b = H.fakeCtx({ routes: route, gm, lock });
-  b.ctx.store.set('crawl', { total: 0, startedAt: NOW });
+  b.ctx.store.set('income', { mode: 1, value: 5, dateKey: core.mskDateKey(NOW), at: NOW });
   const runA = core.runOnce(a.ctx);
   while (!gate.reached) await tick();
   assert.deepEqual(a.ctx.store.get('statRestore', null).fields, { period: '2' });
   assert.equal(await core.runOnce(b.ctx), 'idle');
   assert.deepEqual(b.ctx.store.get('statRestore', null).fields, { period: '2' });
   gate.release();
-  assert.equal(await runA, 'income');
+  assert.equal(await runA, 'rescan');
   assert.equal(server.state.period, 2);
   assert.equal(a.ctx.store.get('statRestore', null), null);
-  assert.equal(a.ctx.store.get('income', null).value, 312.40);
+  assert.equal(a.ctx.store.get('crawl', null).total, 3);
   assert.equal(a.ctx.store.get('restoreAlert', null), null);
 });
 
@@ -48,16 +48,17 @@ test('вкладка потеряла место ведущей посреди �
   let aLeads = true;
   const routeA = async (url, opts = {}) => {
     const r = await server.route(url, opts);
-    aLeads = false; // после первого же ответа место забрала другая вкладка
+    if (url.endsWith('/stat')) aLeads = false; // после чтения статистики место забрала другая вкладка
     return r;
   };
   const { gm } = H.fakeGm();
   const a = H.fakeCtx({ routes: routeA, gm, isLeader: () => aLeads });
   const b = H.fakeCtx({ routes: server.route, gm });
+  a.ctx.store.set('income', { mode: 1, value: 5, dateKey: core.mskDateKey(NOW), at: NOW });
   await assert.rejects(core.runOnce(a.ctx), (e) => e.kind === 'lost');
   assert.equal(server.state.period, 2);
   assert.deepEqual(a.ctx.store.get('statRestore', null).fields, { period: '2' });
-  assert.equal(a.ctx.store.get('income', null), null);
+  assert.equal(a.ctx.store.get('crawl', null), null);
   assert.equal(await core.runOnce(b.ctx), 'restore');
   assert.equal(server.state.period, 2);
   assert.equal(b.ctx.store.get('statRestore', null), null);
@@ -111,7 +112,7 @@ test('restoreStat: 502 на возврате — выбор не бросает�
   const server = H.statServer({ state: { period: 2 } });
   const routes = async (url, opts = {}) => (down && opts.method === 'POST' && opts.body === 'period=2' ? { status: 502, body: '' } : server.route(url, opts));
   const { ctx, advance } = H.fakeCtx({ routes });
-  assert.equal(await core.refreshIncome(ctx), true);
+  assert.equal((await core.withStatView(ctx, 1)).period, 1);
   assert.equal(server.state.period, 1);
   const slot = ctx.store.get('statRestore', null);
   assert.deepEqual([slot.attempts || 0, slot.nextAt], [0, ctx.now() + 5 * MINUTE]);

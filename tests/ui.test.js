@@ -61,19 +61,19 @@ test('строка дохода стоит в ряду баланса, а не �
 
 test('renderIncome: свежий доход зелёный, с пробелом в тысячах', () => {
   const ui = core.mountIncome(headerDoc());
-  core.renderIncome(ui, { value: 1328.12, dateKey: '2026-09-24', at: NOW, error: null }, NOW, false);
+  core.renderIncome(ui, { mode: 1, value: 1328.12, dateKey: '2026-09-24', at: NOW, error: null }, NOW, false);
   assert.equal(ui.value.textContent, '(+1\u00a0328.12)');
   assert.match(ui.value.style.color, GREEN);
-  assert.equal(ui.value.title, 'Доход за сегодня с учётом сбора на главы, с 00:00 МСК.\nОбновлено в 12:00 МСК.');
+  assert.equal(ui.value.title, 'Чистое изменение баланса за сегодня, с 00:00 МСК.\nОбновлено в 12:00 МСК.');
   assert.equal(ui.refresh.classList.contains('rh-spin'), false);
 });
 
 test('renderIncome: ноль — серый; вчерашнее число — серое и «Устарело»', () => {
   const ui = core.mountIncome(headerDoc());
-  core.renderIncome(ui, { value: 0, dateKey: '2026-09-24', at: NOW, error: null }, NOW, false);
+  core.renderIncome(ui, { mode: 1, value: 0, dateKey: '2026-09-24', at: NOW, error: null }, NOW, false);
   assert.equal(ui.value.textContent, '(+0.00)');
   assert.match(ui.value.style.color, GREY);
-  core.renderIncome(ui, { value: 50, dateKey: '2026-09-23', at: NOW - core.HOUR, error: null }, NOW, false);
+  core.renderIncome(ui, { mode: 1, value: 50, dateKey: '2026-09-23', at: NOW - core.HOUR, error: null }, NOW, false);
   assert.match(ui.value.style.color, GREY);
   assert.match(ui.value.title, /Устарело\./);
 });
@@ -90,9 +90,12 @@ test('renderIncome: ошибка без числа — «(?)» и причина
 
 test('renderIncome: отрицательный доход — со знаком минус и серый', () => {
   const ui = core.mountIncome(headerDoc());
-  core.renderIncome(ui, { value: -5, dateKey: '2026-09-24', at: NOW, error: null }, NOW, false);
+  core.renderIncome(ui, { mode: 2, value: -5, dateKey: '2026-09-24', at: NOW, error: null }, NOW, false);
   assert.equal(ui.value.textContent, '(−5.00)');
   assert.match(ui.value.style.color, GREY);
+  assert.match(ui.value.title, /с последнего нажатия ↻/);
+  core.renderIncome(ui, { mode: 0, value: null }, NOW, false);
+  assert.equal(ui.root.hidden, true);
 });
 
 test('mountBell: шапка другой формы — колокольчик просто добавляется в конец, без исключения', () => {

@@ -75,7 +75,6 @@ test('parseStatPage: «Сегодня», «Все», «по переводам»
   assert.equal(s.period, 1);
   assert.equal(s.forBooks, 0);
   assert.equal(s.by, 2);
-  assert.equal(s.income, 120.5);
   assert.deepEqual(s.bookIds, [231602, 246540, 246661]);
 });
 
@@ -95,5 +94,11 @@ test('parseStatPage: произвольные период и список уз�
 
 test('parseStatPage: страница без кнопок и таблицы — всё пусто', () => {
   const s = core.parseStatPage(docFrom('<html><body>техработы</body></html>'));
-  assert.deepEqual(s, { period: null, forBooks: null, by: null, start: '', end: '', books: '', income: null, bookIds: [], balance: null });
+  assert.deepEqual(s, { period: null, forBooks: null, by: null, start: '', end: '', books: '', bookIds: [], balance: null });
+});
+
+test('parseNativeIncome: знак, локализованная сумма и режим берутся из счётчика', () => {
+  assert.deepEqual(core.parseNativeIncome(docFrom(H.profileHtml({ mode: 2, value: '−1\u00a0234,56' }))), { mode: 2, value: -1234.56 });
+  assert.deepEqual(core.parseNativeIncome(docFrom(H.profileHtml({ value: '+0.00' }))), { mode: 1, value: 0 });
+  assert.deepEqual(core.parseNativeIncome(docFrom(H.profileHtml({ mode: 0 }))), { mode: 0, value: null });
 });

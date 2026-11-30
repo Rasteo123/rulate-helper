@@ -10,6 +10,13 @@ H.NOW = Date.UTC(2026, 8, 24, 9, 0); // 24.09.2026, 12:00 МСК
 H.fixture = (name) => fs.readFileSync(path.join(__dirname, 'fixtures', name), 'utf8');
 H.docFrom = (html) => new JSDOM(html).window.document;
 
+H.profileHtml = ({ mode = 1, value = '+312.40', ids = [231602, 246540, 246661] } = {}) => {
+  const counter = `<div class="main-header-balance income-counter-container"><span class="today-income" data-mode="${mode}">(<span class="income-value">${value}</span>)</span></div>`;
+  const header = H.fixture('header.html').replace('</header>', `${mode ? counter : ''}</header>`);
+  const rows = ids.map((id) => `<tr><td><a href="/book/${id}?bt_page=profile">Книга ${id}</a></td></tr>`).join('');
+  return `<meta name="csrf-token" content="test-token">${header}<table id="people">${rows}</table>`;
+};
+
 // Страница книги «В работе» без глав с часиками: отложка только что кончилась.
 H.activeNoStockHtml = () => {
   const dom = new JSDOM(H.fixture('book-stock.html'));

@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Rulate Helper: доход и отложка
 // @namespace    Rasteo123/rulate-helper
-// @version      1.2.1
-// @description  Доход за сегодня и уведомления о конце отложки и автооткрытия глав
+// @version      1.3.0
+// @description  Чистое изменение баланса и уведомления о конце отложки и автооткрытия глав
 // @homepageURL  https://github.com/Rasteo123/rulate-helper
 // @supportURL   https://github.com/Rasteo123/rulate-helper/issues
 // @updateURL    https://raw.githubusercontent.com/Rasteo123/rulate-helper/main/rulate-helper.user.js
@@ -122,6 +122,9 @@
 
   const USER_HREF = /^\/users\/(\d+)$/;
   const BALANCE_SELECTOR = '.main-header-balance:not(.income-counter-container)';
+  const INCOME_HIDDEN = 0;
+  const INCOME_TODAY = 1;
+  const INCOME_SINCE_REFRESH = 2;
   const BOOK_EDIT_PATH = /^\/book\/(\d+)\/edit(?:\/info)?\/?$/;
 
   function parseUid(doc) {
@@ -132,15 +135,26 @@
     return null;
   }
 
-  // Баланс RC из шапки: «6 993.75» → 6993.75. \s в JS ловит и неразрывный пробел.
+  function parseAmount(raw) {
+    const amount = String(raw ?? '').replace(/\s/g, '').replace(',', '.').replace(/^−/, '-');
+    const value = Number(amount);
+    return /^[+-]?\d+(?:\.\d+)?$/.test(amount) && Number.isFinite(value) ? value : null;
+  }
+
   function parseBalance(doc) {
     for (const selector of [`${BALANCE_SELECTOR} > a`, '.main-header-avatar_dropdown-menu_payments-balance span']) {
-      const el = doc.querySelector(selector);
-      if (!el) continue;
-      const amount = el.textContent.replace(/\s/g, '').replace(',', '.');
-      if (/^-?\d+(?:\.\d+)?$/.test(amount)) return Number(amount);
+      const value = parseAmount(doc.querySelector(selector)?.textContent);
+      if (value !== null) return value;
     }
     return null;
+  }
+
+  function parseNativeIncome(doc) {
+    const counter = doc.querySelector('.income-counter-container .today-income');
+    if (!counter) return { mode: INCOME_HIDDEN, value: null };
+    const mode = Number(counter.getAttribute('data-mode'));
+    const value = parseAmount(counter.querySelector('.income-value')?.textContent);
+    return { mode, value };
   }
 
   function parseUnsubLimit(doc, id) {
@@ -243,30 +257,15 @@
     const byInput = doc.querySelector('input[name="by"][checked]');
     const by = byInput ? Number(byInput.getAttribute('value')) : null;
 
-    let income = null;
-    const table = doc.querySelector('table.tablesorter');
-    if (table) {
-      const heads = Array.from(table.querySelectorAll('thead th')).map((th) => clean(th.textContent));
-      const total = Array.from(table.querySelectorAll('tr')).find((tr) => tr.cells[0] && clean(tr.cells[0].textContent) === 'Всего');
-      const readCents = (name) => {
-        const text = total?.cells[heads.indexOf(name)]?.textContent || '';
-        const value = parseFloat(text.replace(/\s/g, '').replace(',', '.').replace(/^−/, '-'));
-        return Number.isFinite(value) ? Math.round(value * 100) : null;
-      };
-      const earnings = readCents('Доход');
-      const chapterFund = heads.includes('Сбор на главы') ? readCents('Сбор на главы') : 0;
-      if (earnings !== null && chapterFund !== null) income = (earnings + chapterFund) / 100;
-    }
-
     const bookIds = [];
     for (const a of doc.querySelectorAll('a[href]')) {
       const m = /^\/book\/(\d+)\/stat$/.exec(a.getAttribute('href'));
       if (m && !bookIds.includes(Number(m[1]))) bookIds.push(Number(m[1]));
     }
-    return { period, forBooks, by, start, end, books, income, bookIds, balance: parseBalance(doc) };
+    return { period, forBooks, by, start, end, books, bookIds, balance: parseBalance(doc) };
   }
 
-  Object.assign(api, { parseUid, parseBalance, parseUnsubLimit, parseProfileBooks, parseBookPage, parseStatPage });
+  Object.assign(api, { parseUid, parseBalance, parseNativeIncome, parseUnsubLimit, parseProfileBooks, parseBookPage, parseStatPage });
 
   // ---- core: decisions ----
 
@@ -382,8 +381,9 @@
   }
 
   function incomeStale(income, nowMs) {
-    if (!income || income.value == null) return true;
-    if (income.dateKey !== mskDateKey(nowMs)) return true;
+    if (!income || income.mode == null) return true;
+    if (income.mode !== INCOME_HIDDEN && income.value == null) return true;
+    if (income.mode === INCOME_TODAY && income.dateKey !== mskDateKey(nowMs)) return true;
     return nowMs - income.at > 15 * MINUTE;
   }
 
@@ -514,8 +514,9 @@
     // Пока вкладка ждала темпа, место ведущей могла забрать другая.
     if (ctx.isLeader && !ctx.isLeader()) throw new RulateError('lost', 'эта вкладка больше не ведущая');
     const init = fields
-      ? { method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams(fields).toString() }
+      ? { method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/x-www-form-urlencoded', ...opts.headers }, body: new URLSearchParams(fields).toString() }
       : { credentials: 'include' };
+    if (opts?.cache) init.cache = opts.cache;
     const abort = typeof AbortController === 'function' ? new AbortController() : null;
     const timer = abort ? setTimeout(() => abort.abort(), ctx.fetchTimeout || FETCH_TIMEOUT) : null;
     if (abort) init.signal = abort.signal;
@@ -673,13 +674,43 @@
     ctx.store.update('queue', [], (q) => enqueue(q, fresh.map((id) => ({ id, prio, notBefore: 0 }))));
   }
 
-  async function refreshIncome(ctx) {
+  function saveIncome(ctx, source) {
+    const now = ctx.now();
+    ctx.store.set('income', { ...source, dateKey: mskDateKey(now), at: now, error: null, failedAt: 0 });
+  }
+
+  async function refreshNativeIncome(ctx, doc) {
+    const token = doc.querySelector('meta[name="csrf-token"]')?.content;
+    if (!token) throw new RulateError('parse', 'на странице нет данных для обновления счётчика Rulate');
+    const res = await request(ctx, '/users/refreshIncome', {
+      fields: { csrf_token: token }, headers: { 'X-Requested-With': 'XMLHttpRequest' },
+    });
+    let data;
     try {
-      const view = await withStatView(ctx, 1);
-      if (view.income == null) throw new RulateError('parse', 'не удалось прочитать итоги дохода и сбора на главы');
-      ctx.store.set('income', { value: view.income, dateKey: mskDateKey(ctx.now()), at: ctx.now(), error: null, failedAt: 0 });
-      noteBalance(ctx, view.balance, true);
-      addBooks(ctx, view.bookIds, 1);
+      data = JSON.parse(res.text);
+    } catch {
+      throw new RulateError('parse', 'не удалось прочитать ответ счётчика Rulate');
+    }
+    const value = data?.success ? parseAmount(data.raw) : null;
+    if (value === null) throw new RulateError('parse', 'счётчик Rulate не вернул изменение баланса');
+    return value;
+  }
+
+  async function refreshIncome(ctx, manual = false) {
+    try {
+      const res = await request(ctx, `/users/${ctx.uid}`, { cache: 'no-store' });
+      const doc = ctx.parse(res.text);
+      if (parseUid(doc) !== ctx.uid) throw new RulateError('parse', 'не удалось открыть профиль вашего аккаунта');
+      const source = parseNativeIncome(doc);
+      addBooks(ctx, parseProfileBooks(doc)?.ids || [], 1);
+      if (source.mode !== INCOME_HIDDEN) {
+        // В режиме «с последнего обновления» штатная кнопка меняет точку отсчёта.
+        // В фоне читаем готовое число из шапки, как при обычном открытии страницы.
+        if (manual) source.value = await refreshNativeIncome(ctx, doc);
+        if (source.value === null) throw new RulateError('parse', 'не удалось прочитать изменение баланса в шапке Rulate');
+      }
+      saveIncome(ctx, source);
+      noteBalance(ctx, parseBalance(doc), true);
       return true;
     } catch (e) {
       if (e.kind === 'lost') throw e;
@@ -886,7 +917,7 @@
     }
     if (job === 'income') {
       const started = ctx.now();
-      const ok = await refreshIncome(ctx);
+      const ok = await refreshIncome(ctx, !!ctx.store.get('tasks', {}).refreshIncome);
       // Сбрасываем только просьбы, поданные до начала: новое изменение баланса,
       // замеченное другой вкладкой во время обновления, не теряется.
       ctx.store.update('tasks', {}, (t) => Object.assign({}, t, {
@@ -940,6 +971,7 @@
     // Доход стоит в самой строке баланса, сразу за суммой, и шрифт у него как у суммы.
     // Без position:absolute: строка не вылезает за край шапки и не мешает курсору на пути к меню профиля.
     '.rh-income{display:flex;align-items:center;gap:2px;margin-left:4px;white-space:nowrap;font-size:.68rem;font-weight:600;line-height:1.19;user-select:none;-webkit-user-select:none;cursor:default}',
+    '.rh-income[hidden]{display:none}',
     '.rh-income-refresh{border:0;background:none;padding:0 2px;cursor:pointer;color:inherit;font:13px/13px system-ui,sans-serif;opacity:.75}',
     '.rh-income-refresh:hover{opacity:1}',
     '.rh-spin{display:inline-block;animation:rh-spin 1s linear infinite}',
@@ -988,7 +1020,7 @@
     const value = make(doc, 'span', 'rh-income-value');
     const refresh = make(doc, 'button', 'rh-income-refresh', '↻');
     refresh.type = 'button';
-    refresh.title = 'Обновить доход';
+    refresh.title = 'Обновить счётчик изменения баланса';
     root.append(value, refresh);
     balance.appendChild(root);
     balance.parentElement.classList.add('rh-has-income');
@@ -996,12 +1028,15 @@
   }
 
   function renderIncome(ui, income, nowMs, busy) {
+    ui.root.hidden = income?.mode === INCOME_HIDDEN;
     const has = !!income && income.value != null;
-    const stale = has && (!!income.error || income.dateKey !== mskDateKey(nowMs));
+    const stale = has && (!!income.error || incomeStale(income, nowMs));
     const sign = has && income.value < 0 ? '−' : '+';
     ui.value.textContent = has ? `(${sign}${formatMoney(Math.abs(income.value))})` : (income && income.error ? '(?)' : '(…)');
     ui.value.style.color = has && !stale && income.value > 0 ? GREEN : GREY;
-    const lines = ['Доход за сегодня с учётом сбора на главы, с 00:00 МСК.'];
+    const lines = [income?.mode === INCOME_SINCE_REFRESH
+      ? 'Чистое изменение баланса с последнего нажатия ↻.'
+      : 'Чистое изменение баланса за сегодня, с 00:00 МСК.'];
     if (has) lines.push(`Обновлено в ${mskTime(income.at)} МСК.`);
     if (stale) lines.push('Устарело.');
     if (income && income.error) lines.push(`Ошибка: ${income.error}`);
@@ -1281,7 +1316,9 @@
     // Без блокировки две вкладки могут одновременно переключать статистику.
     const noLock = ctx.lock ? null : { text: 'Браузер не дал блокировку между вкладками — держите Rulate открытым в одной вкладке' };
     const path = location.pathname;
-    noteBalance(ctx, parseBalance(doc));
+    const source = parseNativeIncome(doc);
+    if (source.mode === INCOME_HIDDEN || source.value !== null) saveIncome(ctx, source);
+    noteBalance(ctx, parseBalance(doc), source.value !== null);
     const crawl = ctx.store.get('crawl', null);
     if (crawl && crawl.version !== CRAWL_VERSION && !(ctx.store.get('backoff', {}).rescan > ctx.now())) {
       ctx.store.update('tasks', {}, (tasks) => tasks.rescan ? tasks : Object.assign({}, tasks, { rescan: ctx.now() }));
@@ -1314,7 +1351,8 @@
     };
     function renderAll() {
       const now = ctx.now();
-      const income = ctx.store.get('income', null);
+      const stored = ctx.store.get('income', null);
+      const income = stored?.mode != null || stored?.value == null ? stored : null;
       if (busySince && (now - busySince > MINUTE || (income && (income.at >= busySince || income.failedAt >= busySince)))) busySince = 0;
       if (incomeUi) renderIncome(incomeUi, income, now, busySince > 0);
       if (bellUi) {

@@ -32,56 +32,54 @@ test('splitFields: период с датами, список с книгами,
   assert.deepEqual(core.splitFields({ by: '2' }), [{ by: '2' }]);
 });
 
-test('refreshIncome: уже стоит «Сегодня» — один запрос', async () => {
-  const server = H.statServer({ state: { period: 1 } });
-  const { ctx, calls } = H.fakeCtx({ routes: server.route });
+test('refreshIncome: в фоне читает чистое изменение из профиля без сброса отсчёта', async () => {
+  const { ctx, calls } = H.fakeCtx({ routes: async () => ({ body: H.profileHtml({ mode: 2, value: '−1\u00a0234,56' }) }) });
   assert.equal(await core.refreshIncome(ctx), true);
-  assert.equal(calls.length, 1);
-  assert.deepEqual(ctx.store.get('income', null), { value: 312.40, dateKey: '2026-09-24', at: NOW, error: null, failedAt: 0 });
+  assert.deepEqual(ctx.store.get('income', null), { mode: 2, value: -1234.56, dateKey: '2026-09-24', at: NOW, error: null, failedAt: 0 });
+  assert.deepEqual(calls.map((c) => [c.method, c.url]), [['GET', '/users/4745']]);
 });
 
-test('refreshIncome: доход за сегодня включает итог сбора на главы', async () => {
-  const server = H.statServer({ state: { period: 1 } });
-  const doc = H.docFrom(server.render());
-  const total = doc.querySelector('table.tablesorter').tFoot.rows[0];
-  total.cells[3].textContent = '1\u00a0234,56';
-  const { ctx, calls } = H.fakeCtx({ routes: async () => ({ body: doc.documentElement.outerHTML }) });
-  assert.equal(await core.refreshIncome(ctx), true);
-  assert.equal(ctx.store.get('income', null).value, 1546.96);
-  assert.equal(calls.length, 1);
+test('refreshIncome: ручное обновление берёт исходное число из штатного запроса', async () => {
+  const routes = async (url) => ({ body: url === '/users/refreshIncome'
+    ? JSON.stringify({ success: true, raw: '-0.75', income: '−0.75' })
+    : H.profileHtml({ mode: 2, value: '+25.00' }) });
+  const { ctx, calls } = H.fakeCtx({ routes });
+  assert.equal(await core.refreshIncome(ctx, true), true);
+  assert.equal(ctx.store.get('income', null).value, -0.75);
+  assert.deepEqual(calls.map((c) => [c.method, c.url]), [['GET', '/users/4745'], ['POST', '/users/refreshIncome']]);
+  assert.equal(calls[1].body, 'csrf_token=test-token');
+  assert.equal(calls[1].headers['X-Requested-With'], 'XMLHttpRequest');
 });
 
-test('refreshIncome: из «Месяц» — переключает, берёт доход, возвращает «Месяц»', async () => {
+test('withStatView: из «Месяц» переключает период и возвращает выбор', async () => {
   const server = H.statServer({ state: { period: 2 } });
   const { ctx, calls } = H.fakeCtx({ routes: server.route });
-  await core.refreshIncome(ctx);
-  assert.equal(ctx.store.get('income', null).value, 312.40);
+  assert.equal((await core.withStatView(ctx, 1)).period, 1);
   assert.equal(server.state.period, 2);
   assert.deepEqual(calls.map((c) => [c.method, c.body]), [['GET', ''], ['POST', 'period=1'], ['POST', 'period=2']]);
   assert.equal(ctx.store.get('statRestore', null), null);
 });
 
-test('refreshIncome: сервер принимает по одному полю — туда и обратно группами', async () => {
+test('withStatView: сервер принимает по одному полю — туда и обратно группами', async () => {
   const server = H.statServer({ state: { period: 2, forBooks: 1, by: 0 }, acceptsMultiple: false });
   const { ctx } = H.fakeCtx({ routes: server.route });
-  await core.refreshIncome(ctx);
-  assert.equal(ctx.store.get('income', null).value, 312.40);
+  assert.equal((await core.withStatView(ctx, 1)).period, 1);
   assert.deepEqual([server.state.period, server.state.forBooks, server.state.by], [2, 1, 0]);
   assert.equal(ctx.store.get('alert', null), null);
 });
 
-test('refreshIncome: произвольные период и список возвращаются как были', async () => {
+test('withStatView: произвольные период и список возвращаются как были', async () => {
   const server = H.statServer({ state: { period: 3, start: '01.09.2026', end: '10.09.2026', forBooks: 2, books: '246540,246661' } });
   const { ctx } = H.fakeCtx({ routes: server.route });
-  await core.refreshIncome(ctx);
+  await core.withStatView(ctx, 1);
   assert.deepEqual(server.state, { period: 3, forBooks: 2, by: 2, start: '01.09.2026', end: '10.09.2026', books: '246540,246661' });
   assert.equal(ctx.store.get('alert', null), null);
 });
 
-test('refreshIncome: Rulate не вернул выбор — три попытки с паузой, потом предупреждение', async () => {
+test('withStatView: Rulate не вернул выбор — три попытки с паузой, потом предупреждение', async () => {
   const server = H.statServer({ state: { period: 2 }, ignore: (f) => f.period === '2' });
   const { ctx, advance } = H.fakeCtx({ routes: server.route });
-  assert.equal(await core.refreshIncome(ctx), true);
+  assert.equal((await core.withStatView(ctx, 1)).period, 1);
   let slot = ctx.store.get('statRestore', null);
   assert.deepEqual([slot.attempts, slot.nextAt], [1, ctx.now() + 5 * MINUTE]);
   assert.equal(ctx.store.get('restoreAlert', null), null);
@@ -96,18 +94,16 @@ test('refreshIncome: Rulate не вернул выбор — три попытк
   assert.equal(ctx.store.get('alert', null), null);
 });
 
-test('refreshIncome: новые книги из «Сегодня» встают в очередь с приоритетом 1', async () => {
-  const server = H.statServer({ state: { period: 1 } });
-  const { ctx } = H.fakeCtx({ routes: server.route });
+test('refreshIncome: новые книги из профиля встают в очередь с приоритетом 1', async () => {
+  const { ctx } = H.fakeCtx({ routes: async () => ({ body: H.profileHtml() }) });
   ctx.store.set('books', { 231602: core.newRecord(231602) });
   await core.refreshIncome(ctx);
   assert.deepEqual(ctx.store.get('queue', []).map((q) => [q.id, q.prio]), [[246540, 1], [246661, 1]]);
   assert.deepEqual(Object.keys(ctx.store.get('books', {})).sort(), ['231602', '246540', '246661']);
 });
 
-test('refreshIncome: баланс со страницы статистики запоминается молча — доход и так свежий', async () => {
-  const server = H.statServer({ state: { period: 1 } });
-  const { ctx } = H.fakeCtx({ routes: server.route });
+test('refreshIncome: баланс со страницы профиля запоминается без повторного обновления', async () => {
+  const { ctx } = H.fakeCtx({ routes: async () => ({ body: H.profileHtml() }) });
   ctx.store.set('balance', { value: 1000, at: NOW - 1000 });
   await core.refreshIncome(ctx);
   assert.equal(ctx.store.get('balance', null).value, 1234.56);
@@ -116,9 +112,9 @@ test('refreshIncome: баланс со страницы статистики з�
 
 test('refreshIncome: ошибка оставляет прежнее число и пишет причину', async () => {
   const { ctx, calls } = H.fakeCtx({ routes: async () => ({ body: '<html><body>техработы</body></html>' }) });
-  ctx.store.set('income', { value: 10, dateKey: '2026-09-24', at: NOW - HOUR, error: null, failedAt: 0 });
-  assert.equal(await core.refreshIncome(ctx), false);
-  assert.deepEqual(ctx.store.get('income', null), { value: 10, dateKey: '2026-09-24', at: NOW - HOUR, error: 'не понял, что выбрано на странице статистики', failedAt: NOW });
+  ctx.store.set('income', { mode: 1, value: 10, dateKey: '2026-09-24', at: NOW - HOUR, error: null, failedAt: 0 });
+  assert.equal(await core.refreshIncome(ctx, true), false);
+  assert.deepEqual(ctx.store.get('income', null), { mode: 1, value: 10, dateKey: '2026-09-24', at: NOW - HOUR, error: 'не удалось открыть профиль вашего аккаунта', failedAt: NOW });
   assert.equal(calls.length, 1);
 });
 

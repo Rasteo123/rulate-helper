@@ -135,10 +135,12 @@ test('enqueue: метка обхода переживает слияние с з
 });
 
 test('incomeStale: нет числа, другой день по Москве, старше 15 минут', () => {
-  const fresh = { value: 5, dateKey: '2026-09-24', at: NOW - 5 * MINUTE, error: null };
+  const fresh = { mode: 1, value: 5, dateKey: '2026-09-24', at: NOW - 5 * MINUTE, error: null };
   assert.equal(core.incomeStale(null, NOW), true);
   assert.equal(core.incomeStale({ ...fresh, value: null }, NOW), true);
   assert.equal(core.incomeStale({ ...fresh, dateKey: '2026-09-23' }, NOW), true);
+  assert.equal(core.incomeStale({ ...fresh, mode: 2, dateKey: '2026-09-23' }, NOW), false);
+  assert.equal(core.incomeStale({ ...fresh, mode: 0, value: null }, NOW), false);
   assert.equal(core.incomeStale({ ...fresh, at: NOW - 16 * MINUTE }, NOW), true);
   assert.equal(core.incomeStale(fresh, NOW), false);
 });
